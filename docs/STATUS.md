@@ -31,7 +31,21 @@ and only overran the suite's 300 s per file (`tools/explore/pycrash.sh`).
 
 Still open from the list: forkserver fd passing (SCM_RIGHTS), memfd_create of large sizes,
 F_SETPIPE_SZ, epoll/select edge cases, unix socket peer names, /dev/stdin on a pipe,
-process/thread CPU time, the multiprocessing test files' worker crashes.
+the multiprocessing test files' worker crashes.
+
+## Pocket Distro 1.0.4 work (2026-12-04)
+
+- **getrusage / times / wait4's rusage**: a process's own CPU time (read around each turn on
+  its host thread, capped at how long it lived) and its reaped children's. Before, getrusage
+  returned the host process's CPU time, the whole app's: `time` showed minutes for a 26 ms
+  command. `tests/linux/run_rpm.sh` checks it.
+- **apt** (`tools/explore/apt_speed.sh`, `apt_speed2.sh`): Debian's Docker image ships
+  apt.conf.d/docker-clean, which turns apt's package cache off and deletes it after each dpkg
+  run, so every apt command parsed all package lists again: `apt-cache policy` 21.6 s,
+  `apt-get install tree` 55 s. With it set aside (the app does this): 0.5 s and 14.7 s.
+  What is left is apt's dependency solver itself (pkgDepCache), interpreted.
+- **Arch Linux ARM first run** (`tools/explore/pacman_speed.sh`): `pacman -U --dbonly` took
+  227 s of the setup decompressing every .pkg.tar.xz in liblzma (xz -dc of coreutils: 4.7 s).
 
 ## AlmaLinux: measured, profiled, faster; server programs (2026-11-26)
 
