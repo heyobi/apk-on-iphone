@@ -1374,6 +1374,14 @@ static uint64_t proc_cpu_ns(void)
     return 0;
 }
 
+/* A process's own CPU time: its past turns and the current one (a process run as a child
+ * turn by turn), else its host thread's clock (the first process of a session). */
+static uint64_t self_cpu_ns(struct aoi_proc *p)
+{
+    uint64_t now = proc_cpu_ns();
+    return p->turn_t0 && now >= p->turn_t0 ? p->cpu_ns + (now - p->turn_t0) : p->cpu_ns ? p->cpu_ns : now;
+}
+
 static void trace_sys(struct aoi_proc *p, uint64_t nr, uint64_t r)
 {
     if (!p->trace) return;
@@ -3196,7 +3204,13 @@ static int child_turn(struct aoi_child *ch, uint64_t steps)
     struct aoi_proc *c = ch->proc;
     int i, status, ppid = 0, linux_mode = 0;
     {
-        enum aoi_stop st = aoi_proc_run(c, c->cpu.steps + steps);
+        enum aoi_stop st;
+        uint64_t t1;
+        c->turn_t0 = proc_cpu_ns();                                /* (CPU time counted per turn: the */
+        st = aoi_proc_run(c, c->cpu.steps + steps);                /* thread's own clock, read around it) */
+        t1 = proc_cpu_ns();
+        if (t1 >= c->turn_t0 && c->turn_t0) c->cpu_ns += t1 - c->turn_t0;
+        c->turn_t0 = 0;
         if (c->stop_request) status = 9;                           /* killed (SIGKILL's status) */
         else {
             if (st == AOI_RUN) return 0;
@@ -3216,7 +3230,10 @@ static int child_turn(struct aoi_child *ch, uint64_t steps)
     if (c->log) fprintf(c->log, "I/aoi: process %d ended: %s %d after %llu instructions\n", ch->pid,
                         status & 0x7f ? "signal" : "exit", status & 0x7f ? status : status >> 8,
                         (unsigned long long)c->cpu.steps);
-    ch->cpu_ns = proc_cpu_ns() + c->child_cpu_ns;                  /* (this is the child's own host thread) */
+    {                                                              /* (never more than it lived) */
+        int64_t lived = now_ns() - c->start_ns;
+        ch->cpu_ns = (c->start_ns && lived > 0 && c->cpu_ns > (uint64_t)lived ? (uint64_t)lived : c->cpu_ns) + c->child_cpu_ns;
+    }
     for (i = 0; i < 3; i++)                                        /* (aoi_proc_free keeps fds 0-2) */
         if (c->fd[i].used && c->fd[i].host > 2) close(c->fd[i].host);
     if (c->trace && !c->trace_shared) fclose(c->trace);
@@ -4289,6 +4306,7 @@ static uint64_t lx_fork(struct aoi_proc *p, struct aoi_cpu *c, uint64_t flags, u
     np->cpu.pc = c->pc + 4;                                        /* the child returns from this svc */
     np->cpu.stop = AOI_RUN;
     np->cpu.excl_valid = 0;
+    np->cpu_ns = np->turn_t0 = np->child_cpu_ns = 0;             /* (its own CPU times start at 0) */
     if (flags & 0x80000) np->cpu.tpidr = tls;                      /* CLONE_SETTLS */
     memset(np->th, 0, sizeof np->th);
     t = &np->th[0];
@@ -6505,7 +6523,7 @@ uint64_t aoi_proc_syscall(struct aoi_cpu *c)
     }
     case 153: {                                                    /* times: CPU times in ticks (100/s), as getrusage */
         uint8_t tms[32];
-        int64_t tk[4] = { (int64_t)(proc_cpu_ns() / 10000000), 0, (int64_t)(p->child_cpu_ns / 10000000), 0 };
+        int64_t tk[4] = { (int64_t)(self_cpu_ns(p) / 10000000), 0, (int64_t)(p->child_cpu_ns / 10000000), 0 };
         memcpy(tms, tk, sizeof tms);
         if (a0 && !put(p, a0, tms, sizeof tms)) { r = err(L_EFAULT); break; }
         r = (uint64_t)(now_ns() / 10000000);
@@ -6624,7 +6642,7 @@ uint64_t aoi_proc_syscall(struct aoi_cpu *c)
         uint64_t ns;                                               /* host's process time is the whole app's); */
         int64_t tv[2];                                             /* CHILDREN: the children wait4 reaped */
         if ((int64_t)a0 != 0 && (int64_t)a0 != 1 && (int64_t)a0 != -1) { r = err(L_EINVAL); break; }
-        ns = (int64_t)a0 == -1 ? p->child_cpu_ns : proc_cpu_ns();
+        ns = (int64_t)a0 == -1 ? p->child_cpu_ns : self_cpu_ns(p);
         memset(ru, 0, sizeof ru);
         tv[0] = (int64_t)(ns / 1000000000); tv[1] = (int64_t)(ns % 1000000000 / 1000);
         memcpy(ru, tv, sizeof tv);                                 /* ru_utime; ru_stime 0 */

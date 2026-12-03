@@ -173,6 +173,7 @@ struct aoi_proc {
     struct aoi_child **child;       /* child processes (Runtime.exec): guest processes on host threads */
     int nchild, next_pid;
     uint64_t child_cpu_ns;          /* CPU time of the children wait4 reaped (getrusage RUSAGE_CHILDREN) */
+    uint64_t cpu_ns, turn_t0;       /* own CPU time of past turns on a host thread; the current turn's start */
     int own_stdio;                  /* fds 0-2 are this process's own host fds (a child's pipes): close them */
     int thread_exit;                /* the running thread called exit (not exit_group) */
     /* Linux userland mode (aoi_proc_linux): an ordinary Linux root (Alpine, Debian) run as
