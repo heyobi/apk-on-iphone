@@ -79,6 +79,10 @@ def main():
         if got != f["SHA256SUM"][0]:
             sys.exit(f"SHA-256 mismatch for {fn}: {got}")
         total += len(data)
+        if os.environ.get("ALARM_KEEP"):           # as the app does: the files and signatures in pacman's cache
+            c = os.path.join(root, "var/cache/pacman/pkg"); os.makedirs(c, exist_ok=True)
+            open(os.path.join(c, fn), "wb").write(data)
+            open(os.path.join(c, fn + ".sig"), "wb").write(get(f"{f['REPO']}/{fn}.sig"))
         with tarfile.open(fileobj=io.BytesIO(data)) as t:
             members = [m for m in t.getmembers() if not m.name.startswith(".") and not m.isdev()]
             t.extractall(root, members=members, filter="tar") if hasattr(tarfile, "data_filter") else t.extractall(root, members=members)
