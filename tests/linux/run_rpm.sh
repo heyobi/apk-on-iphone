@@ -149,6 +149,16 @@ t0 = time.process_time(); time.sleep(0.3); cpu = time.process_time() - t0
 print("select", r == ([], [], []), cpu < 0.1)
 PY
     check "select times out empty; CPU time is not wall time" "select True True" 60 /bin/bash -c 'python3 /tmp/selt.py'
+    cat > "$R/tmp/ru.py" <<'PY'
+import resource, subprocess, sys, time, os
+w0 = time.monotonic()
+subprocess.run([sys.executable, "-c", "t=__import__('time').monotonic()\nwhile __import__('time').monotonic()-t<0.5: pass"])
+wall = time.monotonic() - w0
+me, kids = resource.getrusage(resource.RUSAGE_SELF).ru_utime, resource.getrusage(resource.RUSAGE_CHILDREN).ru_utime
+tm = os.times()
+print("rusage", me < wall, 0.2 < kids < wall + 0.5, 0.2 < tm.children_user < wall + 0.5)
+PY
+    check "getrusage, times: this process's and its children's CPU time" "rusage True True True" 120 /bin/bash -c 'python3 /tmp/ru.py'
     if [ -x "$R/usr/bin/systemd-sysusers" ]; then                  # rpm's %sysusers scriptlets
         check "systemd-sysusers" "sysusers-ok" 120 /bin/bash -c 'printf "u lxtest - \"test\" /tmp\n" | systemd-sysusers - 2>&1; getent passwd lxtest && echo sysusers-ok'
         echo "== failing syscalls of systemd-sysusers"
