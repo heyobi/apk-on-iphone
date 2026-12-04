@@ -169,6 +169,13 @@ static int insn(uint32_t w, uint64_t pc)
     if (w == 0xd503305fu) { fprintf(o, "c->excl_valid = 0;"); return 1; }   /* clrex */
     if ((w & 0xffffffe0u) == 0xd53bd040u) { set(rd, 0, 0, "c->tpidr"); return 1; }   /* mrs tpidr_el0 */
     if ((w & 0xffffffe0u) == 0xd51bd040u) { fprintf(o, "c->tpidr = %s;", X(rd, 0)); return 1; }
+    if ((w & 0xffffffe0u) == 0xd50b7420u) {                       /* dc zva: zero a 64-byte block (memset) */
+        int k;
+        fprintf(o, "{ uint64_t z_ = %s & ~63ULL; ", X(rd, 0));
+        for (k = 0; k < 64; k += 8) { snprintf(e1, sizeof e1, "z_ + %d", k); store(e1, "0", 8, pc); }
+        fprintf(o, " }");
+        return 1;
+    }
 
     /* ---- branches ---- */
     if ((w & 0x7c000000u) == 0x14000000u) {                       /* b, bl */

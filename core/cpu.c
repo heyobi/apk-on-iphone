@@ -357,7 +357,9 @@ enum aoi_stop aoi_cpu_run(struct aoi_cpu *c, uint64_t max_steps)
         } else if ((insn & 0xffffffe0u) == 0xd53bd040u) { BODY(9)          /* mrs xN, tpidr_el0 */
             setX(c, insn & 31, c->tpidr);
         } else if ((insn & 0xffffffe0u) == 0xd53b00e0u) { BODY(10)          /* mrs xN, dczid_el0 */
-            setX(c, insn & 31, 0x10);                              /* DZP: dc zva prohibited */
+            setX(c, insn & 31, 4);                                 /* dc zva allowed, 64-byte blocks (as on */
+                                                                   /* real cores; with DZP set HotSpot took 0 */
+                                                                   /* for the block size and died at start) */
         } else if ((insn & 0xffffffe0u) == 0xd53b0020u) { BODY(11)          /* mrs xN, ctr_el0 */
             setX(c, insn & 31, 0x8444c004u);                       /* 64-byte I/D lines, like a Cortex-A */
         } else if ((insn & 0xffffffe0u) == 0xd53be000u) { BODY(12)          /* mrs xN, cntfrq_el0 */

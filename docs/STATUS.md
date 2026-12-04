@@ -49,6 +49,11 @@ the multiprocessing test files' worker crashes.
 - **sched_* accept a thread's id** (OpenJDK): glibc's pthread_getattr_np asks
   sched_getaffinity(tid); the core answered ESRCH for any id but the pid, and HotSpot died
   at start (`pthread_getattr_np failed with error = 3`). `run_rpm.sh` checks it.
+- **DCZID_EL0 allows `dc zva`, 64-byte blocks** (OpenJDK): it reported DZP (prohibited);
+  HotSpot then keeps a block size of 0 yet counts zeroing as available and died building
+  its zero_blocks stub (`Field too big for insn`). The interpreter already ran `dc zva`;
+  aotgen translates it now too (glibc's memset uses it once DZP is clear). The ⚡ engine
+  still leaves it to the interpreter.
 - **MADV_DONTNEED on a private file mapping reads the file again** (Claude Code's
   interface): Bun keeps its embedded program (250 MB) in a writable segment of the
   executable, releases parts of it with MADV_DONTNEED once read, and reads them again
