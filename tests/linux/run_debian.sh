@@ -28,6 +28,7 @@ check() {   # check NAME EXPECTED-SUBSTRING TIMEOUT PROGRAM ARGS...
 check "ld.so --version"  "GLIBC"   30  /lib/ld-linux-aarch64.so.1 --version
 check "bash"             "bash 5"          30  /bin/bash -c 'echo bash ${BASH_VERSINFO[0]}'
 check "debian_version"   "13"              30  /bin/cat /etc/debian_version
+check "<(...) and >(...)" "psub 3 ok" 60 /bin/bash -c 'n=$(wc -l < <(printf "a\nb\nc\n")); exec 3> >(cat > /tmp/psub.txt); echo ok >&3; exec 3>&-; sleep 1; echo psub $n $(cat /tmp/psub.txt); ls /dev/fd/ >/dev/null'
 check "ls -la /"         "etc"             30  /bin/ls -la /
 check "uname -a"         "aarch64"         30  /bin/uname -a
 check "bash: pipeline"   "3"               30  /bin/bash -c 'ls /etc | head -n 3 | wc -l'

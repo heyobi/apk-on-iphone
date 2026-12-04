@@ -39,6 +39,10 @@ the multiprocessing test files' worker crashes.
   its host thread, capped at how long it lived) and its reaped children's. Before, getrusage
   returned the host process's CPU time, the whole app's: `time` showed minutes for a 26 ms
   command. `tests/linux/run_rpm.sh` checks it.
+- **/dev/fd** (bash's `<(...)` and `>(...)`): Docker images' /dev is empty, so `/dev/fd/63`
+  did not exist (seen on the phone: `exec > >(tee FILE)` failed). /dev/fd is now
+  /proc/self/fd in path lookup, and opening /proc/self/fd/N of a pipe or socket gives that
+  fd again. `run_debian.sh` and `run_rpm.sh` check both forms.
 - **sudo -u on a tab** said `unable to allocate pty: No such file or directory`: sudo 1.9
   chowns the pty it opens (`/dev/pts/N`) and gives up if that fails; fchownat and fchmodat
   looked for a host file there. A terminal's path now succeeds. `run_rpm.sh` checks

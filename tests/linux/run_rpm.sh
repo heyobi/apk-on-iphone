@@ -28,6 +28,7 @@ check "uname -m"         "aarch64"        30  /bin/bash -c 'uname -m'
 check "id"               "uid=0(root)"    30  /bin/bash -c id
 check "pipeline"         "3"              30  /bin/bash -c 'ls /etc | head -n 3 | wc -l'
 check "login shell"      "login-ok"       60  /bin/bash -l -c 'echo login-ok'
+check "<(...) and >(...)" "psub 3 ok" 60 /bin/bash -c 'n=$(wc -l < <(printf "a\nb\nc\n")); exec 3> >(cat > /tmp/psub.txt); echo ok >&3; exec 3>&-; sleep 1; echo psub $n $(cat /tmp/psub.txt); ls /dev/fd/ >/dev/null'
 # a tab: an interactive login shell on a terminal
 out="$(LXRUN_QUIET=1 LXRUN_KEYS='echo tty-$((40+2))\r\wexit\r' timeout 60 "$L" -i "$R" /bin/bash -l 2>&1)"; rc=$?
 if printf '%s\n' "$out" | grep -q "tty-42"; then echo "OK   $N: interactive login shell on a terminal"

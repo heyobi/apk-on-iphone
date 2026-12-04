@@ -368,6 +368,15 @@ static int resolve(struct aoi_proc *p, const char *base, const char *path, int f
                     continue;
                 }
             }
+            if (p->linux_mode && !strcmp(cur, "/dev/fd") && (!last || follow)) {   /* /dev/fd -> /proc/self/fd */
+                char tmp[AOI_PATH * 2];
+                if (!join(tmp, sizeof tmp, "/proc/self/fd/", work)) return L_ENAMETOOLONG;
+                memcpy(work, tmp, strlen(tmp) + 1 > sizeof work ? sizeof work : strlen(tmp) + 1);
+                work[sizeof work - 1] = 0;
+                cl = 0; cur[0] = 0;
+                if (++links > 40) return L_ELOOP;
+                continue;
+            }
             if (last && !follow) break;
             if (!strcmp(cur, "/proc/self/exe") || !strcmp(cur, "/proc/self/fd")) continue;
             host_path(p, cur, hp);
@@ -4842,6 +4851,16 @@ uint64_t aoi_proc_syscall(struct aoi_cpu *c)
     case NR_openat: {
         int hfd, fdn;
         if ((rc = at_path(p, sx32(a0), a1, !(a2 & 0100000), g))) { r = err(rc); break; }
+        if (p->linux_mode && !strncmp(g, "/proc/self/fd/", 14) && g[14] >= '0' && g[14] <= '9') {
+            /* a pipe's or socket's fd (a file's resolves to its path): bash's <(...) and >(...) */
+            if (!(f = fd_get(p, strtoull(g + 14, NULL, 10)))) { r = err(L_ENOENT); break; }
+            if ((hfd = dup(f->host)) < 0) { r = herr(); break; }
+            if ((fdn = fd_new(p, hfd, f->path, 0)) < 0) { close(hfd); r = err(L_EMFILE); break; }
+            p->fd[fdn].kind = f->kind; p->fd[fdn].pair = f->pair; p->fd[fdn].end = f->end; p->fd[fdn].ptype = f->ptype;
+            p->fd[fdn].nonblock = (a2 & 04000) != 0;
+            r = (uint64_t)fdn;
+            break;
+        }
         if (!strncmp(g, "/proc/", 6) && !lx_proc_dir(p, g)) {      /* synthetic procfs (its directories: below) */
             if ((hfd = proc_file(p, g)) < 0) { r = err(L_ENOENT); break; }
         } else if (p->linux_mode && is_tty_path(g)) {              /* a terminal (core/tty.c) */
