@@ -71,8 +71,8 @@ int main(void)
     CHECK(!aoi_vm_init(&vm, 64ULL << 30), "64 GiB space");
     a = aoi_vm_map(&vm, 4ULL << 30, 8ULL << 30, 0, 0);
     CHECK(a == 4ULL << 30 && vm.nchunks == 0, "8 GiB PROT_NONE reservation: no chunks");
-    CHECK(!aoi_vm_protect(&vm, a + (7ULL << 30), 2 * AOI_VM_CHUNK, AOI_PROT_R | AOI_PROT_W) && vm.nchunks == 2,
-          "mprotect RW backs exactly the chunks touched");
+    CHECK(!aoi_vm_protect(&vm, a + (7ULL << 30), 2 * AOI_VM_CHUNK, AOI_PROT_R | AOI_PROT_W) && vm.nchunks == 0,
+          "mprotect RW: host memory waits for first use");
     {
         uint8_t buf[64], back[64];
         uint64_t edge = a + (7ULL << 30) + AOI_VM_CHUNK - 32;    /* straddles two chunks */
@@ -81,6 +81,7 @@ int main(void)
         CHECK(!aoi_vm_ptr(&vm, edge, 64, AOI_PROT_R), "ptr refuses a range across chunks");
         CHECK(aoi_vm_write(&vm, edge, buf, 64, AOI_PROT_W) && aoi_vm_read(&vm, edge, back, 64, AOI_PROT_R) &&
               !memcmp(buf, back, 64), "copy across a chunk boundary");
+        CHECK(vm.nchunks == 2, "first use backs exactly the chunks touched");
         /* an unaligned 8-byte guest load/store across the boundary (ldr/str x0, [x1]) */
         {
             static const uint32_t ld[] = { 0xf9400020u, 0xd65f03c0u }, st_[] = { 0xf9000020u, 0xd65f03c0u };
