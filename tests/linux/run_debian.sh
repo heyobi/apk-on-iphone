@@ -49,6 +49,7 @@ check "perl"             "perl ok"         30  /usr/bin/perl -e 'print "perl ok\
 check "SIGPIPE: ls | head"  "SIGPIPE-OK 141"  60  /bin/bash -c 'e=$( { ls -l /usr/bin | head -n 1 >/dev/null; } 2>&1 ); yes | head -n 1 >/dev/null; s=${PIPESTATUS[0]}; [ -z "$e" ] && echo "SIGPIPE-OK $s" || echo "BAD: $e $s"'
 check "rm -rf / refused"  "dangerous"      30  /bin/sh -c 'rm -rf / 2>&1; true'
 check "/proc/meminfo"     "MemTotal"       30  /bin/cat /proc/meminfo
+check "8 GB writable mmap, memory on use" "big lazy hello" 60 /usr/bin/perl -e '$a = syscall(222, 0, 8 << 30, 3, 0x22, -1, 0); die "mmap $!" if $a < 0; pipe(R, W); syswrite W, "hello"; close W; syscall(63, fileno(R), $a + (6 << 30), 5) == 5 or die "read $!"; open F, "/proc/self/status"; ($r) = grep /VmRSS/, <F>; ($k) = $r =~ /(\d+)/; print "big ", ($k < 400000 ? "lazy" : "eager $k"), " ", unpack("P5", pack("Q", $a + (6 << 30))), "\n"'
 check "groupadd"          "lxgroup"        60  /bin/sh -c 'groupadd -r lxgroup; echo rc=$?; getent group lxgroup' 
 out="$(LXRUN_QUIET=1 LXRUN_KEYS='sleep 30\r\w\w\x1a\w\wjobs\r\wfg\r\w\w\x03\wecho jc-done\r\wexit\r' timeout 60 "$L" -i "$R" /bin/bash -i 2>&1)"; rc=$?
 if printf '%s' "$out" | grep -q "Stopped" && printf '%s' "$out" | grep -q "jc-done"; then echo "OK   debian: Ctrl-Z, jobs, fg, Ctrl-C"

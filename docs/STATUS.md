@@ -39,6 +39,12 @@ the multiprocessing test files' worker crashes.
   its host thread, capped at how long it lived) and its reaped children's. Before, getrusage
   returned the host process's CPU time, the whole app's: `time` showed minutes for a 26 ms
   command. `tests/linux/run_rpm.sh` checks it.
+- **Memory on first use** (Bun on the phone): host memory for a mapping now comes when a
+  page is first touched, not at mmap. JavaScriptCore reserves a 4 GB structure heap that is
+  writable from the start; the core backed all of it with 2 MiB host chunks at once, which
+  Linux overcommits but iOS refuses (Bun died at start, `StructureMemoryManager`). File
+  mappings still get their memory at mmap. `run_debian.sh` maps 8 GB writable, uses a few
+  bytes and checks VmRSS stays small.
 - **/dev/fd** (bash's `<(...)` and `>(...)`): Docker images' /dev is empty, so `/dev/fd/63`
   did not exist (seen on the phone: `exec > >(tee FILE)` failed). /dev/fd is now
   /proc/self/fd in path lookup, and opening /proc/self/fd/N of a pipe or socket gives that

@@ -76,14 +76,21 @@ void aoi_vm_free(struct aoi_vm *vm)
     memset(vm, 0, sizeof *vm);
 }
 
+/* Host memory comes when a page is first used (pages_ok), not when it is mapped: a
+ * program that reserves gigabytes it never touches (JavaScriptCore's 4 GB structure heap,
+ * writable from the start) must not cost them; iOS refuses an app that much address
+ * space. Threads of a process may get here at once: one mmap wins, the others drop theirs. */
 static int chunk_get(struct aoi_vm *vm, uint64_t ci)
 {
-    void *p;
-    if (vm->chunk[ci]) return 1;
+    uint8_t *p, *none = NULL;
+    if (__atomic_load_n(&vm->chunk[ci], __ATOMIC_ACQUIRE)) return 1;
     p = mmap(NULL, AOI_VM_CHUNK, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
     if (p == MAP_FAILED) return 0;
-    vm->chunk[ci] = p;
-    vm->nchunks++;
+    if (!__atomic_compare_exchange_n(&vm->chunk[ci], &none, p, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        munmap(p, AOI_VM_CHUNK);
+        return 1;
+    }
+    __atomic_fetch_add(&vm->nchunks, 1, __ATOMIC_RELAXED);
     if (aoi_vm_chunk_hook) aoi_vm_chunk_hook(vm, ci << AOI_VM_CHUNK_SHIFT, p, 1);
     return 1;
 }
@@ -161,16 +168,6 @@ static int range_ok(struct aoi_vm *vm, uint64_t addr, uint64_t len)
     return len && addr + len >= addr && addr + len <= vm->size;
 }
 
-/* Every page in the range with access must have its chunk. */
-static int back(struct aoi_vm *vm, uint64_t addr, uint64_t len, int prot)
-{
-    uint64_t c;
-    if (!(prot & 7)) return 1;
-    for (c = CI(addr); c <= CI(addr + len - 1); c++)
-        if (!chunk_get(vm, c)) return 0;
-    return 1;
-}
-
 uint64_t aoi_vm_map(struct aoi_vm *vm, uint64_t addr, uint64_t len, int prot, int fixed)
 {
     if (addr < vm->size) jit_check(vm, addr, len);
@@ -201,7 +198,6 @@ uint64_t aoi_vm_map(struct aoi_vm *vm, uint64_t addr, uint64_t len, int prot, in
         addr = a;
         if (!hinted) vm->hint = addr + len;
     }
-    if (!back(vm, addr, len, prot)) return (uint64_t)-ENOMEM;
     /* zero whatever host memory already sits under the range */
     for (a = addr, e = addr + len; a < e; a = n) {
         n = down(a, AOI_VM_CHUNK) + AOI_VM_CHUNK;
@@ -233,7 +229,6 @@ int aoi_vm_protect(struct aoi_vm *vm, uint64_t addr, uint64_t len, int prot)
     if (!range_ok(vm, addr, len)) return -ENOMEM;
     for (p = addr; p < addr + len; p += AOI_VM_PAGE)
         if (!vm->prot[PG(p)]) return -ENOMEM;
-    if (!back(vm, addr, len, prot)) return -ENOMEM;
     for (p = addr; p < addr + len; p += AOI_VM_PAGE)                /* a missing page stays missing */
         vm->prot[PG(p)] = (uint8_t)(prot | 0x80 | (vm->prot[PG(p)] & AOI_PROT_MISSING));
     return 0;
@@ -246,7 +241,8 @@ static int pages_ok(struct aoi_vm *vm, uint64_t addr, uint64_t len, int need)
     if (addr + len < addr || addr + len > vm->size) return 0;
     for (p = down(addr, AOI_VM_PAGE), e = addr + len; p < e; p += AOI_VM_PAGE) {
         uint8_t f = vm->prot[PG(p)];
-        if (!f || (f & (need | AOI_PROT_MISSING)) != need || !vm->chunk[CI(p)]) return 0;
+        if (!f || (f & (need | AOI_PROT_MISSING)) != need) return 0;
+        if (!vm->chunk[CI(p)] && (!(f & 7) || (f & AOI_PROT_MISSING) || !chunk_get(vm, CI(p)))) return 0;
     }
     return 1;
 }
@@ -308,7 +304,7 @@ int aoi_vm_map_file(struct aoi_vm *vm, uint64_t addr, uint64_t len, int fd, uint
         uint64_t a = addr + o, fo = off + o, n = AOI_VM_CHUNK - (a & (AOI_VM_CHUNK - 1)), hp;
         uint8_t *h;
         if (n > len - o) n = len - o;
-        if (!vm->chunk[CI(a)]) { o += n; continue; }
+        if (!chunk_get(vm, CI(a))) return -ENOMEM;
         h = vm->chunk[CI(a)] + (a & (AOI_VM_CHUNK - 1));
         /* host pages wholly inside both this piece and the file: map them */
         if (direct && (hp = up(fo, HOST_PAGE)) < fsize) {
@@ -373,6 +369,7 @@ void aoi_vm_move(struct aoi_vm *vm, uint64_t dst, uint64_t src, uint64_t len)
     if (!range_ok(vm, dst, len) || !range_ok(vm, src, len)) return;
     while (o < len) {
         uint64_t s = src + o, d = dst + o;
+        if (vm->chunk[CI(s)] && vm->prot[PG(d)] && !chunk_get(vm, CI(d))) return;   /* (bytes to move: dst needs memory) */
         if (!(s & (AOI_VM_CHUNK - 1)) && !(d & (AOI_VM_CHUNK - 1)) && len - o >= AOI_VM_CHUNK
             && vm->chunk[CI(s)] && vm->chunk[CI(d)]) {
             uint8_t *t = vm->chunk[CI(d)];                          /* swap owners, then clear the old dst memory */
