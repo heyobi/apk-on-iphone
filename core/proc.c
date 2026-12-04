@@ -5521,6 +5521,7 @@ uint64_t aoi_proc_syscall(struct aoi_cpu *c)
         break;
     case NR_fchmodat:
         if ((rc = at_path(p, sx32(a0), a1, 1, g))) { r = err(rc); break; }
+        if (p->linux_mode && is_tty_path(g)) { r = tty_of_path(p, g) ? 0 : err(L_ENOENT); break; }   /* a terminal */
         to_host(p, g, h);
         r = lx_chmod(p, -1, h, (mode_t)a2 & 07777) ? herr() : 0;
         break;
@@ -5539,6 +5540,10 @@ uint64_t aoi_proc_syscall(struct aoi_cpu *c)
                 break;
             }
             if ((rc = at_path(p, sx32(a0), a1, !nofollow, g))) { r = err(rc); break; }
+            if (p->linux_mode && is_tty_path(g)) {                 /* a terminal: sudo chowns its pty, as login does */
+                r = tty_of_path(p, g) ? 0 : err(L_ENOENT);
+                break;
+            }
             to_host(p, g, h);
             if (lstat(h, &st)) { r = herr(); break; }
             if (!p->linux_mode || (nofollow && S_ISLNK(st.st_mode))) { r = 0; break; }

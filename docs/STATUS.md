@@ -39,6 +39,10 @@ the multiprocessing test files' worker crashes.
   its host thread, capped at how long it lived) and its reaped children's. Before, getrusage
   returned the host process's CPU time, the whole app's: `time` showed minutes for a 26 ms
   command. `tests/linux/run_rpm.sh` checks it.
+- **sudo -u on a tab** said `unable to allocate pty: No such file or directory`: sudo 1.9
+  chowns the pty it opens (`/dev/pts/N`) and gives up if that fails; fchownat and fchmodat
+  looked for a host file there. A terminal's path now succeeds. `run_rpm.sh` checks
+  `sudo -u lxuser id` on lxrun's terminal (`tools/explore/sudo_pty*.sh`: how it was found).
 - **apt** (`tools/explore/apt_speed.sh`, `apt_speed2.sh`): Debian's Docker image ships
   apt.conf.d/docker-clean, which turns apt's package cache off and deletes it after each dpkg
   run, so every apt command parsed all package lists again: `apt-cache policy` 21.6 s,

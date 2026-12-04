@@ -159,6 +159,12 @@ tm = os.times()
 print("rusage", me < wall, 0.2 < kids < wall + 0.5, 0.2 < tm.children_user < wall + 0.5)
 PY
     check "getrusage, times: this process's and its children's CPU time" "rusage True True True" 120 /bin/bash -c 'python3 /tmp/ru.py'
+    if [ -x "$R/usr/bin/dnf" ]; then                               # sudo -u on a tab's terminal (it chowns its pty)
+        LXRUN_QUIET=1 timeout 900 "$L" "$R" /bin/bash -c 'dnf -y -q install sudo >/dev/null 2>&1; id lxuser >/dev/null 2>&1 || useradd -m lxuser' >/dev/null 2>&1
+        out="$(LXRUN_QUIET=1 LXRUN_KEYS='sudo -u lxuser id\r\w\w\wexit\r' timeout 120 "$L" -i "$R" /bin/bash 2>&1 | tr -d '\r')"
+        if printf '%s\n' "$out" | grep -q "uid=[0-9]*(lxuser)"; then echo "OK   $N: sudo -u on a terminal"
+        else echo "FAIL $N: sudo -u on a terminal"; fail=1; printf '%s\n' "$out" | tail -n 6 | sed 's/^/     | /'; fi
+    fi
     if [ -x "$R/usr/bin/systemd-sysusers" ]; then                  # rpm's %sysusers scriptlets
         check "systemd-sysusers" "sysusers-ok" 120 /bin/bash -c 'printf "u lxtest - \"test\" /tmp\n" | systemd-sysusers - 2>&1; getent passwd lxtest && echo sysusers-ok'
         echo "== failing syscalls of systemd-sysusers"
