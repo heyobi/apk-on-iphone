@@ -1,0 +1,36 @@
+# Conformance with Linux: the Linux Test Project's system call tests, natively and under
+# lxrun, in a Debian root (tests/linux/run_ltp.sh). The share of natively passing tests that
+# also pass under lxrun is the number to watch. Long (hours), so on demand and when the
+# script changes, not on every core push.
+name: Conformance
+
+on:
+  push:
+    branches: [ linux-userland ]
+    paths: [ "tests/linux/run_ltp.sh", ".github/workflows/conformance.yml" ]
+  workflow_dispatch:
+
+concurrency:
+  group: conformance-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  ltp:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tools
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq clang lld bc > /dev/null
+      - name: Build lxrun
+        run: make build/lxrun
+      - name: Debian arm64 rootfs (official image, digests checked)
+        run: sh tests/linux/fetch-debian.sh "$RUNNER_TEMP/debian"
+      - name: LTP syscalls, natively and under lxrun
+        run: sudo sh tests/linux/run_ltp.sh "$RUNNER_TEMP/debian" "$RUNNER_TEMP/ltp"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ltp
+          path: ${{ runner.temp }}/ltp
+          retention-days: 14
