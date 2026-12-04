@@ -1418,7 +1418,7 @@ static uint64_t self_cpu_ns(struct aoi_proc *p)
 static void trace_sys(struct aoi_proc *p, uint64_t nr, uint64_t r)
 {
     if (!p->trace) return;
-    fprintf(p->trace, "[sys] %3llu(%#llx, %#llx, %#llx, %#llx) = %lld\n", (unsigned long long)nr,
+    fprintf(p->trace, "[sys %d] %3llu(%#llx, %#llx, %#llx, %#llx) = %lld\n", p->th[p->cur].tid, (unsigned long long)nr,
             (unsigned long long)p->cpu.x[0], (unsigned long long)p->cpu.x[1],
             (unsigned long long)p->cpu.x[2], (unsigned long long)p->cpu.x[3], (long long)r);
 }
