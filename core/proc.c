@@ -4167,14 +4167,10 @@ static int lx_proc_file(struct aoi_proc *p, const char *g, FILE *t)
         else if (!strcmp(f, "statm")) fprintf(t, "%llu %llu 0 0 0 0 0\n", (unsigned long long)(o.vsize / 4096), (unsigned long long)(o.rss / 4096));
         else if (!strcmp(f, "environ")) {}
         else if (!strcmp(f, "mountinfo"))                          /* the mounts below; util-linux's mountpoint */
-            fprintf(t, "1 0 0:1 / / rw,relatime - ext4 rootfs rw
-"     /* reads this one (OpenJDK's postinst: */
-                       "2 1 0:2 / /proc rw,nosuid,nodev,noexec,relatime - proc proc rw
-"  /* mountpoint -q /proc) */
-                       "3 1 0:3 / /dev/pts rw,nosuid,noexec,relatime - devpts devpts rw
-"
-                       "4 1 0:4 / /dev/shm rw,nosuid,nodev - tmpfs tmpfs rw
-");
+            fprintf(t, "1 0 0:1 / / rw,relatime - ext4 rootfs rw\n"     /* reads this one (OpenJDK's postinst: */
+                       "2 1 0:2 / /proc rw,nosuid,nodev,noexec,relatime - proc proc rw\n"  /* mountpoint -q /proc) */
+                       "3 1 0:3 / /dev/pts rw,nosuid,noexec,relatime - devpts devpts rw\n"
+                       "4 1 0:4 / /dev/shm rw,nosuid,nodev - tmpfs tmpfs rw\n");
         else if (!strcmp(f, "mounts"))                             /* (/etc/mtab: pacman's disk space check) */
             fprintf(t, "rootfs / ext4 rw,relatime 0 0\nproc /proc proc rw,nosuid,nodev,noexec 0 0\n"
                        "devpts /dev/pts devpts rw,nosuid,noexec 0 0\ntmpfs /dev/shm tmpfs rw,nosuid,nodev 0 0\n");
