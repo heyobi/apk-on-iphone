@@ -39,6 +39,14 @@ the multiprocessing test files' worker crashes.
   its host thread, capped at how long it lived) and its reaped children's. Before, getrusage
   returned the host process's CPU time, the whole app's: `time` showed minutes for a 26 ms
   command. `tests/linux/run_rpm.sh` checks it.
+- **MADV_DONTNEED on a private file mapping reads the file again** (Claude Code's
+  interface): Bun keeps its embedded program (250 MB) in a writable segment of the
+  executable, releases parts of it with MADV_DONTNEED once read, and reads them again
+  later. Linux gives a private file page its file bytes back; the core zeroed it, so
+  `claude -p` ran but `claude` on a terminal died with `SyntaxError: Invalid character
+  '\0'` (`tools/explore/claude_tty.sh` reproduced it with `lxrun -i`). Pages of a private
+  file mapping (mmap, and each program segment, now a /proc/self/maps record of its own)
+  carry AOI_PROT_FILE; madvise maps the file there again. `run_debian.sh` checks it.
 - **Programs mapped from their file** (Claude Code on the phone): execve read the whole
   executable into host memory and copied it into the guest. Claude Code's native binary
   is 400 MB (Bun with its code appended); on the phone `claude --version` worked but the

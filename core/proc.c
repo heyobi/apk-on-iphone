@@ -597,6 +597,16 @@ static void dev_fix(uint8_t *sbuf, const char *g)
 }
 
 static void note_map(struct aoi_proc *p, uint64_t start, uint64_t len, uint64_t off, const char *path);
+
+/* The pages of a private file mapping [a, a+len) that hold file bytes (offset off, file
+ * fsize long): MADV_DONTNEED gives them the file's bytes again (file_again). */
+static void mark_file(struct aoi_proc *p, uint64_t a, uint64_t len, uint64_t off, uint64_t fsize)
+{
+    uint64_t q;
+    for (q = a & ~(uint64_t)(AOI_VM_PAGE - 1); q < a + len && q < p->vm.size; q += AOI_VM_PAGE)
+        if (p->vm.prot[q / AOI_VM_PAGE] && off + (q > a ? q - a : 0) < fsize)
+            p->vm.prot[q / AOI_VM_PAGE] |= AOI_PROT_FILE;
+}
 static void shm_sync(struct aoi_proc *p, uint64_t a, uint64_t len, int drop);
 
 /* ---------- ELF loading (execve) ---------- */
@@ -672,6 +682,10 @@ static const char *load_elf(struct aoi_proc *p, const char *guest, struct loaded
             if (fsz && aoi_vm_map_file(&p->vm, va + L->bias, fsz, fd, off, size, 0) < 0) {
                 free(prot); free(f); close(fd); return "cannot read program";
             }
+            if (fsz) {                                             /* each segment its own record, as */
+                note_map(p, va + L->bias, fsz, off, g);            /* Linux lists them (and MADV_DONTNEED */
+                mark_file(p, va + L->bias, fsz, off, size);        /* reads them again from the file) */
+            }
             pr = (fl & 4 ? AOI_PROT_R : 0) | (fl & 2 ? AOI_PROT_W : 0) | (fl & 1 ? AOI_PROT_X : 0);
             for (a = down(va, PAGE); a < up(va + msz, PAGE); a += PAGE) prot[(a - lo) / PAGE] |= (uint8_t)pr;
             if (off == 0 || (phoff >= off && phoff < off + fsz)) L->phdr = va + (phoff - off) + L->bias;
@@ -684,7 +698,6 @@ static const char *load_elf(struct aoi_proc *p, const char *guest, struct loaded
         if (u32(ph) == 6) L->phdr = u64(ph + 16) + L->bias;       /* PT_PHDR */
     }
     L->entry = u64(hdr + 24) + L->bias;
-    note_map(p, lo + L->bias, hi - lo, lo, g);
     L->phnum = phnum;
     L->lo = lo + L->bias; L->hi = hi + L->bias;
     free(f); close(fd);
@@ -1421,6 +1434,42 @@ static void note_map(struct aoi_proc *p, uint64_t start, uint64_t len, uint64_t 
     }
 }
 
+/* MADV_DONTNEED on pages of a private file mapping [a, a+len): Linux drops the private
+ * copies and the next access reads the file again. Zeroing them instead lost Claude
+ * Code's embedded program (Bun releases parts of its 250 MB segment once it has read them,
+ * and reads them again later). The file and offset: the latest record that covers a page
+ * (a page keeps AOI_PROT_FILE only while that mapping is the one in place). */
+static void file_again(struct aoi_proc *p, uint64_t a, uint64_t len)
+{
+    uint64_t q = a, e = a + len;
+    while (q < e) {
+        struct aoi_proc_map *m = NULL;
+        uint64_t end, s0, s1;
+        int i;
+        for (i = p->nmaps - 1; i >= 0; i--) {
+            struct aoi_proc_map *r = &p->maps[i];
+            if (r->path[0] == '/' && strncmp(r->path, "/dev/", 5) && q + PAGE > r->start && q < r->start + r->len) { m = r; break; }
+        }
+        if (!m) { aoi_vm_zero(&p->vm, q, PAGE); q += PAGE; continue; }
+        end = up(m->start + m->len, PAGE);
+        if (end > e) end = e;
+        aoi_vm_zero(&p->vm, q, end - q);
+        s0 = q > m->start ? q : m->start;
+        s1 = end < m->start + m->len ? end : m->start + m->len;
+        if (s1 > s0) {
+            char h[AOI_PATH];
+            struct stat st;
+            int fd;
+            to_host(p, m->path, h);
+            if ((fd = open(h, O_RDONLY | O_CLOEXEC)) >= 0) {
+                if (!fstat(fd, &st)) aoi_vm_map_file(&p->vm, s0, s1 - s0, fd, m->off + (s0 - m->start), (uint64_t)st.st_size, 0);
+                close(fd);
+            }
+        }
+        q = end;
+    }
+}
+
 int aoi_host_msgpair(int sv[2])
 {
     int k, size = 256 * 1024;
@@ -1662,6 +1711,7 @@ static uint64_t sys_mmap(struct aoi_proc *p, uint64_t addr, uint64_t len, int pr
         int e = fstat(f->host, &st) ? -errno : aoi_vm_map_file(&p->vm, a, len, f->host, off, (uint64_t)st.st_size, shared);
         if (e < 0) { aoi_vm_unmap(&p->vm, a, len); errno = -e; return herr(); }
         note_map(p, a, len, off, f->path);
+        if (!shared) mark_file(p, a, len, off, (uint64_t)st.st_size);
         if (prot & 4) {                                            /* glibc's string functions on the host (core/lxfast.c) */
             uint64_t page = aoi_lxfast_mapped(p, a, len, off, f->host, f->path);
             if (page) note_map(p, page, PAGE, 0, "[lxfast]");
@@ -5897,9 +5947,11 @@ uint64_t aoi_proc_syscall(struct aoi_cpu *c)
             if (mapped(p, a0, a1))
                 for (q = a0; q < e; q = n) {                       /* in runs: whole host pages are released, */
                     int w = uffd_watched(p, q), k = (p->vm.prot[q / PAGE] & AOI_PROT_W) != 0;   /* not written */
-                    for (n = q + PAGE; n < e && uffd_watched(p, n) == w
-                         && ((p->vm.prot[n / PAGE] & AOI_PROT_W) != 0) == k; n += PAGE) {}
+                    int fl = (p->vm.prot[q / PAGE] & AOI_PROT_FILE) != 0;
+                    for (n = q + PAGE; n < e && uffd_watched(p, n) == w && ((p->vm.prot[n / PAGE] & AOI_PROT_W) != 0) == k
+                         && ((p->vm.prot[n / PAGE] & AOI_PROT_FILE) != 0) == fl; n += PAGE) {}
                     if (w) aoi_vm_set_missing(&p->vm, q, n - q, 1);   /* zapped: missing again */
+                    else if (k && fl) file_again(p, q, n - q);     /* a private file page: the file's bytes */
                     else if (k) aoi_vm_zero(&p->vm, q, n - q);
                 }
         }

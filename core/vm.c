@@ -229,8 +229,8 @@ int aoi_vm_protect(struct aoi_vm *vm, uint64_t addr, uint64_t len, int prot)
     if (!range_ok(vm, addr, len)) return -ENOMEM;
     for (p = addr; p < addr + len; p += AOI_VM_PAGE)
         if (!vm->prot[PG(p)]) return -ENOMEM;
-    for (p = addr; p < addr + len; p += AOI_VM_PAGE)                /* a missing page stays missing */
-        vm->prot[PG(p)] = (uint8_t)(prot | 0x80 | (vm->prot[PG(p)] & AOI_PROT_MISSING));
+    for (p = addr; p < addr + len; p += AOI_VM_PAGE)                /* a missing page stays missing, a file's */
+        vm->prot[PG(p)] = (uint8_t)(prot | 0x80 | (vm->prot[PG(p)] & (AOI_PROT_MISSING | AOI_PROT_FILE)));   /* the file's */
     return 0;
 }
 

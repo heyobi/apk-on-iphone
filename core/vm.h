@@ -31,6 +31,9 @@
 /* A reserved page that only pads a shared file mapping to its 16 KiB host page
  * (core/proc.c sys_mmap): unmapped with it. */
 #define AOI_PROT_SLACK 0x20
+/* A page of a private file mapping (mmap, or a program's segment): MADV_DONTNEED reads
+ * it again from the file, as Linux does, instead of zeroing it (core/proc.c). */
+#define AOI_PROT_FILE 0x10
 
 /* mincore() bits that mean a host page exists: resident, or compressed/paged out
  * (Darwin's MINCORE_PAGED_OUT 0x20), or touched/copied. Not 0x80: Darwin's
