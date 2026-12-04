@@ -152,12 +152,14 @@ PY
     check "select times out empty; CPU time is not wall time" "select True True" 60 /bin/bash -c 'python3 /tmp/selt.py'
     cat > "$R/tmp/ru.py" <<'PY'
 import resource, subprocess, sys, time, os
-w0 = time.monotonic()
-subprocess.run([sys.executable, "-c", "t=__import__('time').monotonic()\nwhile __import__('time').monotonic()-t<0.5: pass"])
+# (the parent's own CPU time while a child is busy for 1 s must not include the child's:
+#  comparing the parent's whole CPU time with the wall time was a coin toss, 0.815 vs 0.818)
+w0, me0 = time.monotonic(), resource.getrusage(resource.RUSAGE_SELF).ru_utime
+subprocess.run([sys.executable, "-c", "t=__import__('time').monotonic()\nwhile __import__('time').monotonic()-t<1.0: pass"])
 wall = time.monotonic() - w0
-me, kids = resource.getrusage(resource.RUSAGE_SELF).ru_utime, resource.getrusage(resource.RUSAGE_CHILDREN).ru_utime
+me, kids = resource.getrusage(resource.RUSAGE_SELF).ru_utime - me0, resource.getrusage(resource.RUSAGE_CHILDREN).ru_utime
 tm = os.times()
-print("rusage", me < wall, 0.2 < kids < wall + 0.5, 0.2 < tm.children_user < wall + 0.5)
+print("rusage", me < 0.8, 0.8 < kids < wall + 0.5, 0.8 < tm.children_user < wall + 0.5)
 PY
     check "getrusage, times: this process's and its children's CPU time" "rusage True True True" 120 /bin/bash -c 'python3 /tmp/ru.py'
     if [ -x "$R/usr/bin/dnf" ]; then                               # sudo -u on a tab's terminal (it chowns its pty)
