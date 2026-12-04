@@ -33,7 +33,9 @@ W='\w\w\w\w\w'                                                   # five seconds
 echo "== installing (apt, bun.sh, claude.ai)"
 LXRUN_QUIET=1 timeout 3000 "$L" "$R" /bin/bash -c 'export DEBIAN_FRONTEND=noninteractive; apt-get update -qq &&
     apt-get install -y -qq --no-install-recommends nodejs npm python3 default-jdk-headless golang-go git vim tmux curl unzip ca-certificates' > /tmp/progs-apt.txt 2>&1 \
-    || { echo "FAIL apt-get install"; tail -n 20 /tmp/progs-apt.txt; exit 1; }
+    || { echo "FAIL apt-get install"; fail=$((fail + 1)); n=$((n + 1)); grep -aiE "error|warning|fail|exception" /tmp/progs-apt.txt | head -n 30 | sed 's/^/     | /'
+         echo "== openjdk's postinst again, traced"
+         LXRUN_QUIET=1 timeout 600 "$L" "$R" /bin/bash -c 'sh -x /var/lib/dpkg/info/openjdk-21-jre-headless:arm64.postinst configure 2>&1 | tail -n 25; dpkg --configure -a 2>&1 | tail -n 5'; }
 LXRUN_QUIET=1 timeout 900 "$L" "$R" /bin/bash -c 'curl -fsSL https://bun.sh/install | bash' > /tmp/progs-bun.txt 2>&1 || tail -n 5 /tmp/progs-bun.txt
 v=$(curl -fsSL https://downloads.claude.ai/claude-code-releases/latest)
 curl -fsSL -o "$R/usr/local/bin/claude" "https://downloads.claude.ai/claude-code-releases/$v/linux-arm64/claude" && chmod +x "$R/usr/local/bin/claude"
