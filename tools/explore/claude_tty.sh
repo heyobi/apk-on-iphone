@@ -18,3 +18,10 @@ LXRUN_QUIET=1 AOI_CHILD_TRACE=/tmp/ct.txt LXRUN_KEYS="HOME=/root TERM=xterm-256c
 wc -l /tmp/t.txt /tmp/ct.txt 2>/dev/null
 grep -aE "Invalid|SyntaxError" /tmp/t.txt | head -n 5
 grep -aE "= -[0-9]+" /tmp/t.txt | grep -avE "= -11$|= -2$" | awk '{print $1, $2}' | sort | uniq -c | sort -rn | head -n 30
+echo "== the 150 calls before the error"
+n=$(grep -anm1 "Invalid character" /tmp/t.txt | cut -d: -f1)
+[ -n "$n" ] && sed -n "$((n > 150 ? n - 150 : 1)),${n}p" /tmp/t.txt | cut -c1-220
+echo "== madvise, mremap, munmap, mprotect counts and the largest mmaps"
+grep -aoE "\[sys\] (233|216|215|226|222)\(" /tmp/t.txt | sort | uniq -c
+grep -aE "\[sys\] 233\(" /tmp/t.txt | awk '{print $3}' | sort | uniq -c | sort -rn | head
+grep -aE "\[sys\] 233\(" /tmp/t.txt | head -n 30 | cut -c1-200
