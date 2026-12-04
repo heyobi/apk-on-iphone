@@ -25,3 +25,8 @@ echo "== madvise, mremap, munmap, mprotect counts and the largest mmaps"
 grep -aoE "\[sys\] (233|216|215|226|222)\(" /tmp/t.txt | sort | uniq -c
 grep -aE "\[sys\] 233\(" /tmp/t.txt | awk '{print $3}' | sort | uniq -c | sort -rn | head
 grep -aE "\[sys\] 233\(" /tmp/t.txt | head -n 30 | cut -c1-200
+echo "== mmap, munmap, mprotect, mremap (all), madvise other than 3, 0x16, 0xf"
+grep -aE "\[sys\] (222|215|226|216)\(" /tmp/t.txt | cut -c1-160
+grep -aE "\[sys\] 233\(" /tmp/t.txt | grep -avE ", 0x3, |, 0x16, |, 0xf, " | cut -c1-160 | head -n 40
+echo "== program headers of claude"
+readelf -lW "$R/tmp/claude" | sed -n '/Program Headers/,/Section to/p'
