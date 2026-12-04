@@ -1,0 +1,29 @@
+# Popular programs (Node, Bun, Python, Java, Go, git, vim, tmux, Claude Code) in a Debian
+# root, with and without a terminal: tests/linux/run_programs.sh. Its own workflow, so it
+# neither cancels nor is cancelled by the Linux userland checks.
+name: Programs
+
+on:
+  push:
+    branches: [ linux-userland ]
+    paths: [ "core/**", "tools/lxrun.c", "tests/linux/run_programs.sh", ".github/workflows/programs.yml" ]
+  workflow_dispatch:
+
+concurrency:
+  group: programs-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  programs:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tools
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq clang lld bc > /dev/null
+      - name: Build lxrun
+        run: make build/lxrun
+      - name: Debian arm64 rootfs (official image, digests checked)
+        run: sh tests/linux/fetch-debian.sh "$RUNNER_TEMP/debian"
+      - name: Programs
+        run: sh tests/linux/run_programs.sh "$RUNNER_TEMP/debian"
