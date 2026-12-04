@@ -607,71 +607,71 @@ static uint16_t u16(const uint8_t *b) { return (uint16_t)(b[0] | b[1] << 8); }
 static uint32_t u32(const uint8_t *b) { return (uint32_t)u16(b) | (uint32_t)u16(b + 2) << 16; }
 static uint64_t u64(const uint8_t *b) { return (uint64_t)u32(b) | (uint64_t)u32(b + 4) << 32; }
 
-static void *slurp(const char *path, size_t *size)
-{
-    FILE *f = fopen(path, "rb");
-    void *buf = NULL;
-    long n;
-    if (!f) return NULL;
-    if (fseek(f, 0, SEEK_END) == 0 && (n = ftell(f)) > 0 && fseek(f, 0, SEEK_SET) == 0 &&
-        (buf = malloc((size_t)n)) && fread(buf, 1, (size_t)n, f) != (size_t)n) { free(buf); buf = NULL; }
-    if (buf) *size = (size_t)n;
-    fclose(f);
-    return buf;
-}
-
 static const char *load_elf(struct aoi_proc *p, const char *guest, struct loaded *L)
 {
+    /* The segments are mapped from the file (aoi_vm_map_file: the file's own pages where
+     * the alignment allows), not read whole into host memory and copied: Claude Code's
+     * executable is 400 MB, and twice that did not fit beside it on the phone. */
     char hp[AOI_PATH], g[AOI_PATH];
-    size_t size = 0;
-    uint8_t *f;
+    uint64_t size = 0;
+    uint8_t hdr[64], *f = NULL;                                    /* f: the program headers */
     uint64_t phoff, i, lo = ~0ULL, hi = 0, base;
     unsigned phnum, phentsize;
-    int type, rc;
+    int type, rc, fd;
+    struct stat fst;
 
     memset(L, 0, sizeof *L);
     if ((rc = resolve(p, "/", guest, 1, g))) return "cannot resolve program path";
     host_path(p, g, hp);
-    if (!(f = slurp(hp, &size))) return "cannot read program";
-    if (size < 64 || memcmp(f, "\177ELF\2\1", 6) || u16(f + 18) != 183) { free(f); return "not an ELF64 AArch64 file"; }
-    type = u16(f + 16);
-    phoff = u64(f + 32); phentsize = u16(f + 54); phnum = u16(f + 56);
-    if (phentsize != 56 || phoff + (uint64_t)phnum * 56 > size) { free(f); return "bad program headers"; }
+    if ((fd = open(hp, O_RDONLY | O_CLOEXEC)) < 0) return "cannot read program";
+    if (fstat(fd, &fst) || pread(fd, hdr, 64, 0) != 64) { close(fd); return "cannot read program"; }
+    size = (uint64_t)fst.st_size;
+    if (memcmp(hdr, "\177ELF\2\1", 6) || u16(hdr + 18) != 183) { close(fd); return "not an ELF64 AArch64 file"; }
+    type = u16(hdr + 16);
+    phoff = u64(hdr + 32); phentsize = u16(hdr + 54); phnum = u16(hdr + 56);
+    if (phentsize != 56 || !phnum || phoff + (uint64_t)phnum * 56 > size) { close(fd); return "bad program headers"; }
+    if (!(f = malloc((size_t)phnum * 56)) || pread(fd, f, (size_t)phnum * 56, (off_t)phoff) != (ssize_t)phnum * 56) {
+        free(f); close(fd); return "cannot read program";
+    }
     for (i = 0; i < phnum; i++) {
-        const uint8_t *ph = f + phoff + i * 56;
+        const uint8_t *ph = f + i * 56;
         if (u32(ph) == 1) {                                        /* PT_LOAD */
             uint64_t va = u64(ph + 16), msz = u64(ph + 40);
             if (down(va, PAGE) < lo) lo = down(va, PAGE);
             if (up(va + msz, PAGE) > hi) hi = up(va + msz, PAGE);
         } else if (u32(ph) == 3) {                                 /* PT_INTERP */
             uint64_t off = u64(ph + 8), fsz = u64(ph + 32);
-            if (off + fsz > size || fsz >= AOI_PATH) { free(f); return "bad PT_INTERP"; }
-            memcpy(L->interp, f + off, fsz); L->interp[fsz] = 0;
+            if (off + fsz > size || fsz >= AOI_PATH || pread(fd, L->interp, (size_t)fsz, (off_t)off) != (ssize_t)fsz) {
+                free(f); close(fd); return "bad PT_INTERP";
+            }
+            L->interp[fsz] = 0;
         }
     }
-    if (hi <= lo) { free(f); return "no PT_LOAD"; }
+    if (hi <= lo) { free(f); close(fd); return "no PT_LOAD"; }
     if (type == 3) {                                               /* ET_DYN: anywhere free */
         base = aoi_vm_map(&p->vm, 0, hi - lo, 0, 0);
-        if (IS_ERR(base)) { free(f); return "no address space for program"; }
+        if (IS_ERR(base)) { free(f); close(fd); return "no address space for program"; }
         L->bias = base - lo;
     } else {
         L->bias = 0;
-        if (IS_ERR(aoi_vm_map(&p->vm, lo, hi - lo, 0, 1))) { free(f); return "ET_EXEC outside the guest space"; }
+        if (IS_ERR(aoi_vm_map(&p->vm, lo, hi - lo, 0, 1))) { free(f); close(fd); return "ET_EXEC outside the guest space"; }
     }
-    /* map the whole span writable, copy every segment, then apply page protections */
+    /* map the whole span writable, map every segment from the file, then apply page protections */
     aoi_vm_map(&p->vm, lo + L->bias, hi - lo, AOI_PROT_R | AOI_PROT_W, 1);
     {
         uint8_t *prot = calloc((size_t)((hi - lo) / PAGE), 1);
-        if (!prot) { free(f); return "out of memory"; }
+        if (!prot) { free(f); close(fd); return "out of memory"; }
         for (i = 0; i < phnum; i++) {
-            const uint8_t *ph = f + phoff + i * 56;
+            const uint8_t *ph = f + i * 56;
             uint64_t off, va, fsz, msz, a;
             uint32_t fl;
             int pr;
             if (u32(ph) != 1) continue;
             fl = u32(ph + 4); off = u64(ph + 8); va = u64(ph + 16); fsz = u64(ph + 32); msz = u64(ph + 40);
-            if (off + fsz > size || fsz > msz) { free(prot); free(f); return "bad PT_LOAD"; }
-            put(p, va + L->bias, f + off, fsz);
+            if (off + fsz > size || fsz > msz) { free(prot); free(f); close(fd); return "bad PT_LOAD"; }
+            if (fsz && aoi_vm_map_file(&p->vm, va + L->bias, fsz, fd, off, size, 0) < 0) {
+                free(prot); free(f); close(fd); return "cannot read program";
+            }
             pr = (fl & 4 ? AOI_PROT_R : 0) | (fl & 2 ? AOI_PROT_W : 0) | (fl & 1 ? AOI_PROT_X : 0);
             for (a = down(va, PAGE); a < up(va + msz, PAGE); a += PAGE) prot[(a - lo) / PAGE] |= (uint8_t)pr;
             if (off == 0 || (phoff >= off && phoff < off + fsz)) L->phdr = va + (phoff - off) + L->bias;
@@ -680,14 +680,14 @@ static const char *load_elf(struct aoi_proc *p, const char *guest, struct loaded
         free(prot);
     }
     for (i = 0; i < phnum; i++) {
-        const uint8_t *ph = f + phoff + i * 56;
+        const uint8_t *ph = f + i * 56;
         if (u32(ph) == 6) L->phdr = u64(ph + 16) + L->bias;       /* PT_PHDR */
     }
-    L->entry = u64(f + 24) + L->bias;
+    L->entry = u64(hdr + 24) + L->bias;
     note_map(p, lo + L->bias, hi - lo, lo, g);
     L->phnum = phnum;
     L->lo = lo + L->bias; L->hi = hi + L->bias;
-    free(f);
+    free(f); close(fd);
     return NULL;
 }
 

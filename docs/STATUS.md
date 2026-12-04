@@ -39,6 +39,12 @@ the multiprocessing test files' worker crashes.
   its host thread, capped at how long it lived) and its reaped children's. Before, getrusage
   returned the host process's CPU time, the whole app's: `time` showed minutes for a 26 ms
   command. `tests/linux/run_rpm.sh` checks it.
+- **Programs mapped from their file** (Claude Code on the phone): execve read the whole
+  executable into host memory and copied it into the guest. Claude Code's native binary
+  is 400 MB (Bun with its code appended); on the phone `claude --version` worked but the
+  interface failed with `SyntaxError: Invalid character '\0'` in an embedded chunk.
+  Segments now go through aoi_vm_map_file like a library's mmap: the file's own pages
+  where the alignment allows, nothing held twice. `tools/explore/claude_run.sh` runs it.
 - **Memory on first use** (Bun on the phone): host memory for a mapping now comes when a
   page is first touched, not at mmap. JavaScriptCore reserves a 4 GB structure heap that is
   writable from the start; the core backed all of it with 2 MiB host chunks at once, which
