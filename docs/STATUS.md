@@ -46,6 +46,9 @@ the multiprocessing test files' worker crashes.
   folder on the phone is 0777; / now shows 0755 unless the sticky bit is set, so Claude
   Code no longer turns off cross-session messages for a world-writable /.
   `tests/linux/run_debian.sh` checks both; `tests/linux/run_programs.sh` installs Java.
+- **sched_* accept a thread's id** (OpenJDK): glibc's pthread_getattr_np asks
+  sched_getaffinity(tid); the core answered ESRCH for any id but the pid, and HotSpot died
+  at start (`pthread_getattr_np failed with error = 3`). `run_rpm.sh` checks it.
 - **MADV_DONTNEED on a private file mapping reads the file again** (Claude Code's
   interface): Bun keeps its embedded program (250 MB) in a writable segment of the
   executable, releases parts of it with MADV_DONTNEED once read, and reads them again

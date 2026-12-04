@@ -2084,9 +2084,12 @@ static int meta_cur(int fd, const char *h, struct lx_meta *m)
 /* A sched_* target: 0 (or the process), another process, or the errno. */
 static int sched_pid(struct aoi_proc *p, uint64_t a)
 {
-    int pid = (int)a;
+    int pid = (int)a, i;
     if (pid < 0) return L_EINVAL;
     if (!pid || !p->linux_mode || pid == PID(p)) return 0;
+    for (i = 0; i < AOI_PROC_THREADS; i++)                         /* a thread of this process: glibc's */
+        if (p->th[i].state != AOI_T_FREE && p->th[i].tid == pid) return 0;   /* pthread_getattr_np asks */
+    if (p->vf && pid == p->vf->pid) return 0;                      /* sched_getaffinity(tid) (HotSpot) */
     return aoi_proc_alive(pid) ? 0 : L_ESRCH;
 }
 
