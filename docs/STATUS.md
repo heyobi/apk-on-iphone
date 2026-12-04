@@ -39,6 +39,13 @@ the multiprocessing test files' worker crashes.
   its host thread, capped at how long it lived) and its reaped children's. Before, getrusage
   returned the host process's CPU time, the whole app's: `time` showed minutes for a 26 ms
   command. `tests/linux/run_rpm.sh` checks it.
+- **/proc is a mount point, / is 0755** (OpenJDK, Claude Code): /proc/self/mountinfo
+  was empty, so util-linux's `mountpoint -q /proc` failed and OpenJDK's postinst refused
+  to install (`the java command requires a mounted proc fs`). It now lists /, /proc,
+  /dev/pts and /dev/shm, and /proc has a device of its own (os.path.ismount). The root
+  folder on the phone is 0777; / now shows 0755 unless the sticky bit is set, so Claude
+  Code no longer turns off cross-session messages for a world-writable /.
+  `tests/linux/run_debian.sh` checks both; `tests/linux/run_programs.sh` installs Java.
 - **MADV_DONTNEED on a private file mapping reads the file again** (Claude Code's
   interface): Bun keeps its embedded program (250 MB) in a writable segment of the
   executable, releases parts of it with MADV_DONTNEED once read, and reads them again

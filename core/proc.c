@@ -586,6 +586,17 @@ static void dev_fix(uint8_t *sbuf, const char *g)
         { "/dev/null", 1, 3 }, { "/dev/zero", 1, 5 }, { "/dev/random", 1, 8 }, { "/dev/urandom", 1, 9 },
         { "/dev/full", 1, 7 }, { NULL, 0, 0 } };
     int i;
+    if (!strcmp(g, "/")) {                                         /* the root as Linux has it: 0755, not the host */
+        uint32_t mode;                                             /* folder's 0777 (Claude Code refuses to share */
+        memcpy(&mode, sbuf + 16, 4);                               /* sessions under a world-writable /) */
+        if ((mode & 01002) == 02) { mode &= ~022u; memcpy(sbuf + 16, &mode, 4); }
+        return;
+    }
+    if (!strcmp(g, "/proc") || !strncmp(g, "/proc/", 6)) {         /* its own file system, as in mountinfo (0:2): */
+        uint64_t dev = 2;                                          /* /proc is a mount point (os.path.ismount) */
+        memcpy(sbuf + 0, &dev, 8);
+        return;
+    }
     for (i = 0; devs[i].path; i++)
         if (!strcmp(g, devs[i].path)) {
             uint64_t rdev = (devs[i].minor & 0xff) | (devs[i].major << 8), dev = 6, ino = 100 + (uint64_t)i;
@@ -4154,7 +4165,16 @@ static int lx_proc_file(struct aoi_proc *p, const char *g, FILE *t)
         } else if (!strcmp(f, "cmdline")) fwrite(o.cmdline, 1, o.cmdline_len, t);
         else if (!strcmp(f, "comm")) fprintf(t, "%s\n", o.comm);
         else if (!strcmp(f, "statm")) fprintf(t, "%llu %llu 0 0 0 0 0\n", (unsigned long long)(o.vsize / 4096), (unsigned long long)(o.rss / 4096));
-        else if (!strcmp(f, "environ") || !strcmp(f, "mountinfo")) {}
+        else if (!strcmp(f, "environ")) {}
+        else if (!strcmp(f, "mountinfo"))                          /* the mounts below; util-linux's mountpoint */
+            fprintf(t, "1 0 0:1 / / rw,relatime - ext4 rootfs rw
+"     /* reads this one (OpenJDK's postinst: */
+                       "2 1 0:2 / /proc rw,nosuid,nodev,noexec,relatime - proc proc rw
+"  /* mountpoint -q /proc) */
+                       "3 1 0:3 / /dev/pts rw,nosuid,noexec,relatime - devpts devpts rw
+"
+                       "4 1 0:4 / /dev/shm rw,nosuid,nodev - tmpfs tmpfs rw
+");
         else if (!strcmp(f, "mounts"))                             /* (/etc/mtab: pacman's disk space check) */
             fprintf(t, "rootfs / ext4 rw,relatime 0 0\nproc /proc proc rw,nosuid,nodev,noexec 0 0\n"
                        "devpts /dev/pts devpts rw,nosuid,noexec 0 0\ntmpfs /dev/shm tmpfs rw,nosuid,nodev 0 0\n");

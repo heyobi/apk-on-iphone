@@ -63,10 +63,10 @@ check "go run"            "go 140"             1200 'cd /tmp && HOME=/root GOCAC
 check "git"               "first commit"       300  'cd /tmp && rm -rf g && git init -q g && cd g && echo a > a && git add a && git -c user.name=t -c user.email=t@t commit -qm "first commit" && git log --oneline'
 check "tmux"              "tmux-ok"            120  'tmux new -d "echo tmux-ok > /tmp/tm.txt"; sleep 3; cat /tmp/tm.txt; tmux kill-server 2>/dev/null; true'
 check "claude --version"  "(Claude Code)"      120  'claude --version'
-check "claude -p"         "Not logged in"      600  'HOME=/root claude -p hi < /dev/null'
+check "claude -p"         "Not logged in"      600  'HOME=/root claude -p hi < /dev/null; true'   # (exits 1 without a login)
 
 echo "== on a terminal"
-tty "python3 REPL"        ">>>42"              180  "python3\r$W""print(6*7)\r\w\w\x04\wexit\r"
+tty "python3 REPL"        "py-repl-42"         180  "python3\r$W""print('py-repl-'+str(6*7))\r\w\w\x04\wexit\r"
 tty "node REPL"           "42"                 240  "node\r$W$W""40+2\r\w\w.exit\r\wexit\r"
 tty "vim"                 "vim-saved"          180  "vim /tmp/v.txt\r$W""ivim-saved\e:wq\r\w\wcat /tmp/v.txt\r\wexit\r"
 tty "claude"              "WelcometoClaudeCode" 600 "HOME=/root TERM=xterm-256color claude\r$W$W$W$W$W$W$W$W$W$W$W$W\x03\w\x03\w\wexit\r"
