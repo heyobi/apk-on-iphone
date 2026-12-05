@@ -41,30 +41,40 @@ mkdir -p /opt/ltp/out/$mode
 cd /tmp
 exec /bin/sh -c "$*" > /opt/ltp/out/$mode/$tag.log 2>&1
 EOF
-# One test, on the host: host.sh MODE "TAG CMD..." -> appends "TAG RC SECONDS".
-cat > /tmp/ltp-host.sh <<EOF
-mode=\$1; set -- \$2; tag=\$1; shift
-t0=\$(date +%s)
-if [ "\$mode" = native ]; then timeout -k 5 120 chroot "$R" /bin/sh /opt/ltp/one.sh native "\$tag" "\$@"
-else LXRUN_QUIET=1 timeout -k 5 400 "$L" "$R" /bin/sh /opt/ltp/one.sh lxrun "\$tag" "\$@"; fi
-rc=\$?
-echo "\$tag \$rc \$(( \$(date +%s) - t0 ))" >> "$OUT/\$mode.txt"
+# Natively: in a container (its own pids, no network, no clock or mount rights), never on the
+# runner itself: as root there, tests that set the time or signal every process cut the
+# runner off. native.sh "TAG CMD..." -> appends "TAG RC SECONDS" to /out/native.txt.
+cat > "$R/opt/ltp/native.sh" <<'EOF'
+set -- $1; tag=$1; shift
+t0=$(date +%s)
+timeout -k 5 120 /bin/sh /opt/ltp/one.sh native "$tag" "$@"
+echo "$tag $? $(( $(date +%s) - t0 ))" >> /out/native.txt
 EOF
+umnt
 grep -v '^\s*#' "$R/opt/ltp/runtest/syscalls" | grep -v '^\s*$' > "$OUT/list.txt"
 echo "$(wc -l < "$OUT/list.txt") tests"
 
-echo "== natively"
+echo "== natively (docker)"
 : > "$OUT/native.txt"
-xargs -P 8 -I{} sh /tmp/ltp-host.sh native {} < "$OUT/list.txt"
-umnt
+tar -C "$R" -c . | docker import - ltp-root > /dev/null || exit 1
+timeout 5400 docker run --rm --network none -v "$OUT":/out ltp-root /bin/sh -c 'xargs -P 8 -I{} sh /opt/ltp/native.sh {} < /out/list.txt'
 awk '$2 == 0 { print $1 }' "$OUT/native.txt" | sort > "$OUT/native-pass.txt"
 echo "$(wc -l < "$OUT/native-pass.txt") pass natively"
 
+# Under lxrun: as the runner's own user (the guest still sees root). host.sh "TAG CMD..."
+cat > /tmp/ltp-host.sh <<EOF
+set -- \$1; tag=\$1; shift
+t0=\$(date +%s)
+LXRUN_QUIET=1 timeout -k 5 400 "$L" "$R" /bin/sh /opt/ltp/one.sh lxrun "\$tag" "\$@"
+echo "\$tag \$? \$(( \$(date +%s) - t0 ))" >> "$OUT/lxrun.txt"
+EOF
+U=${SUDO_UID:-1001}; G=${SUDO_GID:-1001}
+chown -R "$U:$G" "$R" "$OUT" /tmp/ltp-host.sh
 echo "== under lxrun (the tests that pass natively)"
-: > "$OUT/lxrun.txt"
+: > "$OUT/lxrun.txt"; chown "$U:$G" "$OUT/lxrun.txt"
 awk 'NR == FNR { ok[$1] = 1; next } ok[$1]' "$OUT/native-pass.txt" "$OUT/list.txt" > "$OUT/list-lx.txt"
 t0=$(date +%s)
-xargs -P "$J" -I{} sh /tmp/ltp-host.sh lxrun {} < "$OUT/list-lx.txt"
+sudo -u "#$U" sh -c "xargs -P $J -I{} sh /tmp/ltp-host.sh {} < '$OUT/list-lx.txt'"
 echo "lxrun: $(( $(date +%s) - t0 )) s"
 
 python3 - "$OUT" <<'EOF'
