@@ -37,6 +37,7 @@
 #endif
 #include <poll.h>
 #include <signal.h>
+#include <sys/file.h>
 #include <sys/ioctl.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
@@ -851,7 +852,6 @@ const char *aoi_proc_exec(struct aoi_proc *p, const char *root, const char *path
 struct lx_rlock { dev_t dev; ino_t ino; int pid, type; uint64_t s, e; };   /* [s, e); e = ~0: to the end */
 #define LX_RLOCKS 2048
 #define L_ENOLCK 37
-#define LX_FLOCK (1ULL << 63)                                      /* in ino: a flock() lock, its own space */
 static struct lx_rlock lx_rl[LX_RLOCKS];
 static int lx_nrl;
 static pthread_mutex_t lx_rl_mu = PTHREAD_MUTEX_INITIALIZER;
@@ -916,7 +916,7 @@ static void rl_release(int pid, const struct stat *st)
     int i;
     pthread_mutex_lock(&lx_rl_mu);
     for (i = 0; i < lx_nrl; i++)
-        if (lx_rl[i].pid == pid && (!st || (lx_rl[i].dev == st->st_dev && ((uint64_t)lx_rl[i].ino & ~LX_FLOCK) == (uint64_t)st->st_ino))) {
+        if (lx_rl[i].pid == pid && (!st || (lx_rl[i].dev == st->st_dev && lx_rl[i].ino == st->st_ino))) {
             lx_rl[i] = lx_rl[--lx_nrl];
             i--;
         }
@@ -6350,6 +6350,7 @@ uint64_t aoi_proc_syscall(struct aoi_cpu *c)
                 int64_t now = now_ns();
                 futex_key(p, addr, k);
                 pthread_mutex_lock(&lx_fw_mu);
+                get(p, a0, w, 4);                                  /* (the word, under the lock: as the kernel) */
                 for (i = 0; i < lx_nfw; i++) if (lx_fw[i].p == p && lx_fw[i].tid == tid) break;
                 if (i < lx_nfw && (lx_fw[i].k0 != k[0] || lx_fw[i].k1 != k[1] || lx_fw[i].k2 != k[2] || lx_fw[i].val != (uint32_t)a2)) {
                     lx_fw[i] = lx_fw[--lx_nfw];                    /* left by an interrupted wait */
@@ -6744,17 +6745,15 @@ uint64_t aoi_proc_syscall(struct aoi_cpu *c)
         break;
     }
     case NR_sched_yield: c->stop = AOI_STOP_YIELD; r = 0; break;
-    case NR_flock: {                                                /* lx_rl, a marked inode, the whole file */
-        int op = (int)a1 & ~4, k;
-        struct stat fs;
-        if (!(f = fd_get(p, a0))) { r = err(L_EBADF); break; }
+    case NR_flock: {                                                /* the host's flock, never blocking: a lock */
+        int op = (int)a1 & ~4;                                     /* of the open file description, as Linux; */
+        if (!(f = fd_get(p, a0))) { r = err(L_EBADF); break; }     /* fork dups host fds, so a child shares it */
         if (op != 1 && op != 2 && op != 8) { r = err(L_EINVAL); break; }
-        if (f->kind != AOI_FD_FILE || fstat(f->host, &fs)) { r = 0; break; }
-        pthread_mutex_lock(&lx_rl_mu);
-        k = rl_set(fs.st_dev, (ino_t)((uint64_t)fs.st_ino | LX_FLOCK), PID(p), op == 1 ? 0 : op == 2 ? 1 : 2, 0, ~0ULL);
-        pthread_mutex_unlock(&lx_rl_mu);
-        if (k == L_EAGAIN && !(a1 & 4)) r = block_and_retry(p, 2000000);
-        else r = k == L_EAGAIN ? err(L_EAGAIN) : k ? err(k) : 0;
+        if (f->kind != AOI_FD_FILE) { r = 0; break; }
+        if (!flock(f->host, (op == 1 ? LOCK_SH : op == 2 ? LOCK_EX : LOCK_UN) | LOCK_NB)) { r = 0; break; }
+        if (errno == EWOULDBLOCK && !(a1 & 4)) r = block_and_retry(p, 2000000);
+        else if (errno == EWOULDBLOCK) r = err(L_EAGAIN);
+        else r = 0;                                                /* (a file system without flock: granted) */
         break;
     }
     case NR_setpriority: r = 0; break;                              /* accepted; one scheduler for all */
