@@ -65,6 +65,12 @@ the multiprocessing test files' worker crashes.
   fcntl tests). A process's locks on a file go when it closes a descriptor of it, and all
   when it ends. OFD locks are owned by the process too (simplification). `run_debian.sh`
   checks a child sees its parent's lock.
+  Third run: **49.7 %** (455 of 916). Next shared cause: a shared futex (no PRIVATE flag)
+  could only be woken by a change of its word; a FUTEX_WAKE from another process reached
+  nobody (LTP's checkpoints: 31 tests timed out). Shared waiters are now kept in one table
+  by the word's file and offset (p->shm), and a wake from any process marks them.
+  MAP_SHARED|MAP_ANONYMOUS was a copy per process after fork; in Linux mode it is now an
+  unlinked host file mapped shared.
 - **DCZID_EL0 allows `dc zva`, 64-byte blocks** (OpenJDK): it reported DZP (prohibited);
   HotSpot then keeps a block size of 0 yet counts zeroing as available and died building
   its zero_blocks stub (`Field too big for insn`). The interpreter already ran `dc zva`;

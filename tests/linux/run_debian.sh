@@ -74,6 +74,8 @@ if [ "${2:-}" = net ]; then
     check "python3 files"          "python3.13"            30  /bin/sh -c 'ls -la /usr/bin/python3* /usr/bin/*.dpkg-new 2>&1; od -c -N 8 /usr/bin/python3.13'
     check "venv with pip"          "pip 2"                 900 /bin/sh -c 'apt-get install -y --no-install-recommends python3-venv >/dev/null 2>&1; t0=$(date +%s); python3 -m venv /tmp/venv 2>&1 | tail -n 5; echo "venv took $(( $(date +%s) - t0 )) s"; /tmp/venv/bin/pip --version'
     check "python3"                "499999500000"          120 /usr/bin/python3 -c 'print(sum(range(10**6)))'
+    check "MAP_SHARED|MAP_ANONYMOUS stays shared across fork" "anon-shared c" 60 /usr/bin/python3 -c 'import mmap, os; m = mmap.mmap(-1, 4096); m[0:1] = b"a"; pid = os.fork(); (m.__setitem__(slice(0, 1), b"c"), os._exit(0)) if pid == 0 else os.waitpid(pid, 0); print("anon-shared", m[0:1].decode())'
+    check "multiprocessing Event (shared futex)" "event True" 120 /usr/bin/python3 -c 'import multiprocessing as mp, time; e = mp.Event(); p = mp.Process(target=lambda: (time.sleep(0.5), e.set())); p.start(); print("event", e.wait(30)); p.join()'
     check "apt install git"        "Setting up git"        1800 /usr/bin/apt-get install -y --no-install-recommends git
     check "git"                    "git version"           60  /usr/bin/git --version
     check "apt install procps tmux ssh" "Setting up"       1800 /usr/bin/apt-get install -y --no-install-recommends procps tmux openssh-client ca-certificates

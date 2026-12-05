@@ -914,6 +914,55 @@ static void rl_release(int pid, const struct stat *st)
     pthread_mutex_unlock(&lx_rl_mu);
 }
 
+/* Shared futexes (no FUTEX_PRIVATE_FLAG): the waiter may be in another process, which
+ * futex_wake (this process's threads) never sees. Waiters are kept here by the word's
+ * identity: its file and offset when in a shared mapping (p->shm), else this process and
+ * the address. A waiter looks at its entry every 1 ms (block_and_retry); a wake marks it.
+ * LTP's checkpoints (a futex in /dev/shm, parent and child), process-shared mutexes. */
+struct lx_fw { uint64_t k0, k1, k2; struct aoi_proc *p; int tid, woken; uint32_t val, bits; int64_t deadline; };
+#define LX_FW 256
+static struct lx_fw lx_fw[LX_FW];
+static int lx_nfw;
+static pthread_mutex_t lx_fw_mu = PTHREAD_MUTEX_INITIALIZER;
+
+static void futex_key(struct aoi_proc *p, uint64_t addr, uint64_t k[3])
+{
+    int i;
+    for (i = 0; i < p->nshm; i++)
+        if (addr >= p->shm[i].addr && addr < p->shm[i].addr + p->shm[i].len) {
+            struct stat st;
+            if (fstat(p->shm[i].fd, &st)) break;
+            k[0] = (uint64_t)st.st_dev + 1; k[1] = (uint64_t)st.st_ino; k[2] = p->shm[i].off + (addr - p->shm[i].addr);
+            return;
+        }
+    k[0] = 0; k[1] = (uint64_t)(uintptr_t)p; k[2] = addr;
+}
+
+/* Wakes up to n shared-futex waiters on the word at addr; how many. */
+static int futex_wake_shared(struct aoi_proc *p, uint64_t addr, int n, uint32_t bits)
+{
+    uint64_t k[3];
+    int i, woken = 0;
+    futex_key(p, addr, k);
+    pthread_mutex_lock(&lx_fw_mu);
+    for (i = 0; i < lx_nfw && woken < n; i++)
+        if (!lx_fw[i].woken && lx_fw[i].k0 == k[0] && lx_fw[i].k1 == k[1] && lx_fw[i].k2 == k[2] && (lx_fw[i].bits & bits)) {
+            lx_fw[i].woken = 1;
+            woken++;
+        }
+    pthread_mutex_unlock(&lx_fw_mu);
+    if (woken) aoi_wake_seq++;
+    return woken;
+}
+
+static void futex_forget(struct aoi_proc *p)
+{
+    int i;
+    pthread_mutex_lock(&lx_fw_mu);
+    for (i = 0; i < lx_nfw; i++) if (lx_fw[i].p == p) { lx_fw[i] = lx_fw[--lx_nfw]; i--; }
+    pthread_mutex_unlock(&lx_fw_mu);
+}
+
 static void children_free(struct aoi_proc *p);
 
 void aoi_proc_free(struct aoi_proc *p)
@@ -921,6 +970,7 @@ void aoi_proc_free(struct aoi_proc *p)
     int i;
     if (p->linux_mode) lx_unregister(p);                           /* no more signals from other processes */
     if (p->linux_mode) rl_release(PID(p), NULL);                   /* its record locks */
+    if (lx_nfw) futex_forget(p);                                   /* its shared-futex waits */
     children_free(p);
     aoi_binder_free(p);
     if (p->input_w > 0) { close(p->input_w); p->input_w = 0; }
@@ -1768,14 +1818,50 @@ static int proc_file(struct aoi_proc *p, const char *g)
     return fd;
 }
 
+static uint64_t sys_mmap_f(struct aoi_proc *p, uint64_t addr, uint64_t len, int prot, int flags,
+                           int64_t fd, uint64_t off, struct aoi_proc_fd *anon);
+
+/* MAP_SHARED | MAP_ANONYMOUS (Linux programs): an unlinked host file mapped shared, so
+ * it stays one memory across fork (it was a copy per process; LTP's harness, python's
+ * multiprocessing, process-shared mutexes). */
 static uint64_t sys_mmap(struct aoi_proc *p, uint64_t addr, uint64_t len, int prot, int flags,
                          int64_t fd, uint64_t off)
+{
+    if ((flags & 0x20) && (flags & 3) == 1 && p->linux_mode && len && len < ((uint64_t)1 << 40)) {
+        static struct aoi_proc_fd anon;                            /* (too big for the stack; under lx_anon_mu) */
+        static pthread_mutex_t lx_anon_mu = PTHREAD_MUTEX_INITIALIZER;
+        char h[AOI_PATH];
+        const char *td = getenv("TMPDIR");
+        uint64_t r;
+        int d;
+        snprintf(h, sizeof h, "%s/.lxshm-XXXXXX", td && *td ? td : "/tmp");
+        if ((d = mkstemp(h)) >= 0) {
+            unlink(h);
+            if (!ftruncate(d, (off_t)up(len, SHARED_PAGE))) {
+                pthread_mutex_lock(&lx_anon_mu);
+                memset(&anon, 0, sizeof anon);
+                anon.host = d; anon.kind = AOI_FD_FILE;
+                snprintf(anon.path, sizeof anon.path, "/dev/zero (deleted)");
+                r = sys_mmap_f(p, addr, len, prot, flags & ~0x20, -1, 0, &anon);
+                pthread_mutex_unlock(&lx_anon_mu);
+                close(d);                                          /* (the mapping and p->shm keep it) */
+                return r;
+            }
+            close(d);
+        }
+    }
+    return sys_mmap_f(p, addr, len, prot, flags, fd, off, NULL);
+}
+
+static uint64_t sys_mmap_f(struct aoi_proc *p, uint64_t addr, uint64_t len, int prot, int flags,
+                           int64_t fd, uint64_t off, struct aoi_proc_fd *anon)
 {
     int fixed = (flags & 0x10) != 0, noreplace = (flags & 0x100000) != 0, shared = 0;
     uint64_t a, i;
     struct aoi_proc_fd *f = NULL;
     if (!len || off % PAGE) return err(L_EINVAL);
-    if (!(flags & 0x20)) {                                         /* file mapping */
+    if (anon) { f = anon; shared = 1; }
+    else if (!(flags & 0x20)) {                                    /* file mapping */
         if (!(f = fd_get(p, (uint64_t)fd))) return err(L_EBADF);
         if (f->kind == AOI_FD_BINDER) {                            /* the binder receive buffer */
             a = aoi_vm_map(&p->vm, fixed ? addr : (addr ? down(addr, PAGE) : 0), len, prot & 7, fixed);
@@ -6233,12 +6319,51 @@ uint64_t aoi_proc_syscall(struct aoi_cpu *c)
             struct aoi_thread *t = &p->th[p->cur];
             int64_t deadline = 0;
             if (!get(p, a0, w, 4)) { r = err(L_EFAULT); break; }
-            if (u32(w) != (uint32_t)a2) { r = err(L_EAGAIN); break; }
             if (op == 9 && !(uint32_t)a5) { r = err(L_EINVAL); break; }
-            if (!(a1 & 128) && !a3) {                              /* a shared futex (another process may wake it: */
-                r = block_and_retry(p, 1000000);                   /* futex_wake sees only this one's threads): */
-                break;                                             /* look at the word again in 1 ms */
+            if (!(a1 & 128)) {                                     /* a shared futex: lx_fw (another process */
+                uint64_t k[3];                                     /* may wake it) */
+                int i, tid = t->tid;
+                int64_t now = now_ns();
+                futex_key(p, addr, k);
+                pthread_mutex_lock(&lx_fw_mu);
+                for (i = 0; i < lx_nfw; i++) if (lx_fw[i].p == p && lx_fw[i].tid == tid) break;
+                if (i < lx_nfw && (lx_fw[i].k0 != k[0] || lx_fw[i].k1 != k[1] || lx_fw[i].k2 != k[2] || lx_fw[i].val != (uint32_t)a2)) {
+                    lx_fw[i] = lx_fw[--lx_nfw];                    /* left by an interrupted wait */
+                    i = lx_nfw;
+                }
+                if (i < lx_nfw) {                                  /* this wait, looking again */
+                    if (lx_fw[i].woken || u32(w) != lx_fw[i].val) { lx_fw[i] = lx_fw[--lx_nfw]; r = 0; }
+                    else if (lx_fw[i].deadline && now >= lx_fw[i].deadline) { lx_fw[i] = lx_fw[--lx_nfw]; r = err(L_ETIMEDOUT); }
+                    else r = ~0ULL;
+                } else if (u32(w) != (uint32_t)a2) r = err(L_EAGAIN);
+                else {
+                    r = ~0ULL;
+                    if (a3) {
+                        uint8_t ts[16];
+                        int64_t v;
+                        if (!get(p, a3, ts, 16)) r = err(L_EFAULT);
+                        else {
+                            v = (int64_t)u64(ts) * 1000000000 + (int64_t)u64(ts + 8);
+                            if (op == 0) deadline = now + v;
+                            else if (a1 & 256) {
+                                struct timespec rt;
+                                clock_gettime(CLOCK_REALTIME, &rt);
+                                deadline = now + v - ((int64_t)rt.tv_sec * 1000000000 + rt.tv_nsec);
+                            } else deadline = v;
+                            if (deadline <= 0) deadline = 1;
+                        }
+                    }
+                    if (r == ~0ULL && lx_nfw < LX_FW) {            /* (full: it looks at the word in 1 ms) */
+                        struct lx_fw *e = &lx_fw[lx_nfw++];
+                        e->k0 = k[0]; e->k1 = k[1]; e->k2 = k[2]; e->p = p; e->tid = tid; e->woken = 0;
+                        e->val = (uint32_t)a2; e->bits = op == 9 ? (uint32_t)a5 : ~0u; e->deadline = deadline;
+                    }
+                }
+                pthread_mutex_unlock(&lx_fw_mu);
+                if (r == ~0ULL) r = block_and_retry(p, 1000000);
+                break;
             }
+            if (u32(w) != (uint32_t)a2) { r = err(L_EAGAIN); break; }
             if (a3) {
                 uint8_t ts[16];
                 int64_t v;
@@ -6259,7 +6384,11 @@ uint64_t aoi_proc_syscall(struct aoi_cpu *c)
             c->stop = AOI_STOP_YIELD;
             r = 0;                                                 /* or ETIMEDOUT, set by the scheduler */
         } else if (op == 1 || op == 10) {                          /* WAKE / WAKE_BITSET */
-            r = (uint64_t)futex_wake(p, addr, (int)(a2 > 0x7fffffff ? 0x7fffffff : a2), op == 10 ? (uint32_t)a5 : ~0u);
+            int n = (int)(a2 > 0x7fffffff ? 0x7fffffff : a2), woken;
+            uint32_t bits = op == 10 ? (uint32_t)a5 : ~0u;
+            woken = futex_wake(p, addr, n, bits);
+            if (!(a1 & 128) && woken < n) woken += futex_wake_shared(p, addr, n - woken, bits);
+            r = (uint64_t)woken;
         } else if (op == 3 || op == 4) {                           /* REQUEUE / CMP_REQUEUE */
             int i, woken, moved = 0;
             uint64_t addr2 = a4 & 0x00ffffffffffffffULL;
