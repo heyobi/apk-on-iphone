@@ -49,6 +49,13 @@ the multiprocessing test files' worker crashes.
 - **sched_* accept a thread's id** (OpenJDK): glibc's pthread_getattr_np asks
   sched_getaffinity(tid); the core answered ESRCH for any id but the pid, and HotSpot died
   at start (`pthread_getattr_np failed with error = 3`). `run_rpm.sh` checks it.
+- **Conformance measured: LTP's system call tests** (`.github/workflows/conformance.yml`,
+  `tests/linux/run_ltp.sh`): ~1,550 tests run natively (Docker) and under lxrun; the share
+  of natively passing tests that pass under lxrun is the number. First run: 921 pass
+  natively, 61 under lxrun, almost all the rest stopped by one thing: a forked child's
+  /proc/PID did not exist yet (the tree was refreshed at most every 300 ms) and LTP's
+  harness checks /proc/PID/oom_score_adj. Now made at once. F_GETFL reports a file's
+  access mode and O_APPEND as opened (it said O_RDWR for every fd).
 - **DCZID_EL0 allows `dc zva`, 64-byte blocks** (OpenJDK): it reported DZP (prohibited);
   HotSpot then keeps a block size of 0 yet counts zeroing as available and died building
   its zero_blocks stub (`Field too big for insn`). The interpreter already ran `dc zva`;

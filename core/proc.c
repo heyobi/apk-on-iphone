@@ -83,6 +83,8 @@ static int lx_stopped_wait(struct aoi_proc *p);
 static char lx_procdir[AOI_PATH];               /* Linux mode: the host tree behind /proc */
 static int64_t lx_boot_ns;                       /* Linux mode: when the first process started */
 static void lx_proc_refresh(void);
+static void lx_piddir(const char *base, const char *name);
+static pthread_mutex_t lx_proc_mu;                /* (defined with its initializer below) */
 static int lx_proc_file(struct aoi_proc *p, const char *g, FILE *t);
 static int lx_proc_link(struct aoi_proc *p, const char *g, char *out, size_t n);
 
@@ -420,7 +422,21 @@ static void to_host(struct aoi_proc *p, const char *g, char *out)
 {
     if (p->linux_mode && !strncmp(g, "/proc", 5) && (!g[5] || g[5] == '/')) {   /* Linux mode: the live /proc tree */
         lx_proc_refresh();
-        if (lx_procdir[0] && join(out, AOI_PATH, lx_procdir, g + 5)) return;
+        if (lx_procdir[0] && join(out, AOI_PATH, lx_procdir, g + 5)) {
+            if (g[5] == '/' && g[6] >= '1' && g[6] <= '9') {      /* a process newer than the last refresh */
+                int pid = atoi(g + 6);                             /* (300 ms): its directory now (a forked */
+                char d[AOI_PATH], nm[16];                          /* child's /proc/PID/oom_score_adj: LTP) */
+                struct stat st;
+                snprintf(nm, sizeof nm, "%d", pid);
+                snprintf(d, sizeof d, "%s/%s", lx_procdir, nm);
+                if (stat(d, &st) && (pid == PID(p) || aoi_proc_alive(pid))) {
+                    pthread_mutex_lock(&lx_proc_mu);
+                    lx_piddir(lx_procdir, nm);
+                    pthread_mutex_unlock(&lx_proc_mu);
+                }
+            }
+            return;
+        }
     }
     if (is_passthrough(g)) join(out, AOI_PATH, "", g);
     else host_path(p, g, out);
@@ -5225,7 +5241,12 @@ uint64_t aoi_proc_syscall(struct aoi_cpu *c)
         }
         case 1: r = (uint64_t)f->cloexec; break;                   /* F_GETFD */
         case 2: f->cloexec = (int)(a2 & 1); r = 0; break;          /* F_SETFD: (what a child's execve keeps) */
-        case 3: r = 2 | (f->nonblock ? 04000 : 0); break;          /* F_GETFL: O_RDWR (+ O_NONBLOCK) */
+        case 3: {                                                  /* F_GETFL: a file's access mode and O_APPEND */
+            int hf = f->kind == AOI_FD_FILE ? fcntl(f->host, F_GETFL) : -1;   /* as opened (LTP fcntl01); */
+            r = (uint64_t)(hf < 0 ? 2 : (hf & O_ACCMODE) == O_RDONLY ? 0 : (hf & O_ACCMODE) == O_WRONLY ? 1 : 2)
+                | (hf >= 0 && (hf & O_APPEND) ? 02000 : 0) | (f->nonblock ? 04000 : 0);   /* others: O_RDWR */
+            break;
+        }
         case 4: f->nonblock = (a2 & 04000) != 0; r = 0; break;     /* F_SETFL: O_NONBLOCK is what counts */
         case 5: case 36: {                                         /* F_GETLK, F_OFD_GETLK: nothing in the way */
             uint16_t unlck = 2;                                    /* (one process: POSIX locks never conflict) */
