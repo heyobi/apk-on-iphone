@@ -75,7 +75,7 @@ the multiprocessing test files' worker crashes.
   folded (it was EFAULT past 1023 bytes; longer is ENAMETOOLONG); flock() locks conflict
   between processes (the lx_rl table, the whole file); fadvise64 checks fd, advice and
   pipes; wait4/waitid refuse unknown options (EINVAL); mmap refuses a mapping the fd's
-  access does not allow (EACCES).
+  access does not allow (EACCES); splice() copies (one end a pipe; it was ENOSYS).
 - **DCZID_EL0 allows `dc zva`, 64-byte blocks** (OpenJDK): it reported DZP (prohibited);
   HotSpot then keeps a block size of 0 yet counts zeroing as available and died building
   its zero_blocks stub (`Field too big for insn`). The interpreter already ran `dc zva`;

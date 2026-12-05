@@ -6861,6 +6861,44 @@ uint64_t aoi_proc_syscall(struct aoi_cpu *c)
         r = total;
         break;
     }
+    case 76: {                                                     /* splice(in, off_in*, out, off_out*, len, flags) */
+        struct aoi_proc_fd *in = fd_get(p, a0), *out = fd_get(p, a2);   /* by copying; one end a pipe */
+        uint8_t buf[65536];
+        struct stat si, so;
+        int64_t oin = 0, oout = 0;
+        int pin, pout, hin, hout, tries = 0;
+        ssize_t n, w = 0;
+        size_t want;
+        if (!in || !out || fstat(in->host, &si) || fstat(out->host, &so)) { r = err(L_EBADF); break; }
+        hin = fcntl(in->host, F_GETFL); hout = fcntl(out->host, F_GETFL);
+        if ((hin & O_ACCMODE) == O_WRONLY || (hout & O_ACCMODE) == O_RDONLY) { r = err(L_EBADF); break; }
+        pin = S_ISFIFO(si.st_mode); pout = S_ISFIFO(so.st_mode);
+        if ((!pin && !pout) || (hout & O_APPEND)) { r = err(L_EINVAL); break; }
+        if ((a1 && pin) || (a3 && pout)) { r = err(L_ESPIPE); break; }
+        if ((a1 && !get(p, a1, &oin, 8)) || (a3 && !get(p, a3, &oout, 8))) { r = err(L_EFAULT); break; }
+        if (oin < 0 || oout < 0) { r = err(L_EINVAL); break; }
+        if (!a4) { r = 0; break; }
+        want = pout ? 16384 : sizeof buf;                          /* (into a pipe: what fits without blocking) */
+        if (a4 < want) want = (size_t)a4;
+        n = a1 ? pread(in->host, buf, want, (off_t)oin) : read(in->host, buf, want);
+        if (n < 0) {
+            if (errno == EAGAIN) r = (in->nonblock || (a5 & 2)) ? err(L_EAGAIN) : block_and_retry(p, 1000000);
+            else r = herr();
+            break;
+        }
+        while (w < n) {
+            ssize_t k = a3 ? pwrite(out->host, buf + w, (size_t)(n - w), (off_t)(oout + w)) : write(out->host, buf + w, (size_t)(n - w));
+            if (k < 0) { if (errno == EAGAIN && ++tries < 2000) { usleep(1000); continue; } break; }
+            w += k;
+        }
+        if (n && !w) { r = herr(); break; }
+        if (w < n && !a1 && !pin) lseek(in->host, (off_t)(w - n), SEEK_CUR);
+        if (a1) { oin += w; put(p, a1, &oin, 8); }
+        if (a3) { oout += w; put(p, a3, &oout, 8); }
+        if (w && pout) aoi_wake_seq++;                            /* its reader may go on */
+        r = (uint64_t)w;
+        break;
+    }
     case 50:                                                       /* fchdir */
         if (!(f = fd_get(p, a0))) { r = err(L_EBADF); break; }
         if (fstat(f->host, &st) || !S_ISDIR(st.st_mode)) { r = err(L_ENOTDIR); break; }
