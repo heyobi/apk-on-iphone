@@ -321,6 +321,8 @@ static long peak_rss_mib(void)
 
 extern uint64_t aoi_syscall_count;
 
+static void dump_sig(int s) { (void)s; aoi_lx_dump(stderr); }
+
 int main(int argc, char **argv)
 {
     static const char *base_env[] = {
@@ -415,6 +417,7 @@ int main(int argc, char **argv)
     proc.log = quiet ? NULL : stderr;
     t0 = now_s();
     prof_start();
+    signal(SIGUSR2, dump_sig);                                     /* a hang: where everyone waits */
     st = aoi_proc_run(&proc, 0);
     prof_write();
     t1 = now_s();

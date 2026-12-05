@@ -1,29 +1,29 @@
 #!/bin/sh
-# Ubuntu: a second apt-get update (lists present) hung after the shared-futex / record-lock
-# / MAP_SHARED changes. Run it twice; the second one traced (every process), and on a hang
-# print each process's last lines: who waits on what.
+# Ubuntu: apt-get update hangs in CI (a normal user, untraced) since the shared-futex /
+# record-lock / MAP_SHARED changes; traced it passes. Run it untraced as the normal user,
+# several times; on a stall, SIGUSR2 makes lxrun print every process's threads, the
+# shared-futex waiters and the record locks (aoi_lx_dump).
 # usage: sudo sh tools/explore/apt_hang.sh ROOT   (an Ubuntu root)
 R=$1
 DIR="$(cd "$(dirname "$0")/../.." && pwd)"
 L="$DIR/build/lxrun"
+U=${SUDO_UID:-1001}
 cp /etc/resolv.conf "$R/etc/resolv.conf"
-echo "== first apt-get update"
-LXRUN_QUIET=1 timeout 600 "$L" "$R" /bin/bash -c 'apt-get update 2>&1 | tail -n 4'
-echo "rc=$?"
-for i in 1 2 3; do
-    echo "== apt-get update again ($i), traced"
-    rm -f /tmp/apt-child.trace /tmp/apt-parent.trace
-    AOI_CHILD_TRACE=/tmp/apt-child.trace LXRUN_QUIET=1 timeout -k 5 240 "$L" -t "$R" /bin/bash -c 'apt-get update 2>&1 | tail -n 4' > /tmp/apt-out.txt 2> /tmp/apt-parent.trace
-    rc=$?
-    echo "rc=$rc"; cat /tmp/apt-out.txt
-    if [ $rc -ne 0 ]; then
-        echo "== hang: parent trace, last 40 lines"
-        tail -n 40 /tmp/apt-parent.trace | cut -c1-220
-        for p in $(grep -ao '^\[sys [0-9]*\]' /tmp/apt-child.trace | sort -u | tr -dc '0-9
-' | head -n 16); do
-            echo "-- thread $p: last 15 lines"; grep -a "^\[sys $p\]" /tmp/apt-child.trace | tail -n 15 | cut -c1-220
-        done
-        echo "-- children's last 40 lines, all"; tail -n 40 /tmp/apt-child.trace | cut -c1-220
+for i in 1 2 3 4 5 6; do
+    echo "== apt-get update ($i), as uid $U"
+    [ $i -eq 1 ] || [ $i -eq 4 ] && rm -rf "$R/var/lib/apt/lists/"* 2>/dev/null
+    sudo -u "#$U" env LXRUN_QUIET=1 "$L" "$R" /bin/bash -c 'apt-get update 2>&1 | tail -n 3' > /tmp/apt-out.txt 2> /tmp/apt-err.txt &
+    pid=$!
+    n=0
+    while kill -0 $pid 2>/dev/null && [ $n -lt 240 ]; do sleep 1; n=$((n + 1)); done
+    if kill -0 $pid 2>/dev/null; then
+        lx=$(pgrep -u "$U" -f "build/lxrun" | head -n 1)
+        echo "== stalled after $n s: dump of lxrun $lx"
+        kill -USR2 "$lx"; sleep 3
+        cat /tmp/apt-err.txt | cut -c1-260 | tail -n 120
+        cat /tmp/apt-out.txt
+        pkill -9 -u "$U" -f "build/lxrun"
         break
     fi
+    echo "done in $n s"; cat /tmp/apt-out.txt
 done

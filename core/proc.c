@@ -3912,6 +3912,37 @@ static void lx_register(struct aoi_proc *p)
     pthread_mutex_unlock(&lx_mu);
 }
 
+/* Every Linux process's threads, the shared-futex waiters and the record locks, to o
+ * (lxrun on SIGUSR2: a hang that tracing hides). Read without locks: debugging only. */
+void aoi_lx_dump(FILE *o)
+{
+    static const char *st[] = { "free", "run", "futex", "sleep" };
+    char w[256], w2[256];
+    int i, k;
+    for (i = 0; i < LX_PROCS; i++) {
+        struct aoi_proc *p = lx_procs[i];
+        if (!p) continue;
+        fprintf(o, "[dump] process %d (ppid %d) %s\n", PID(p), p->ppid, p->vf ? "(vfork child running)" : "");
+        for (k = 0; k < AOI_PROC_THREADS; k++) {
+            struct aoi_thread *t = &p->th[k];
+            struct aoi_cpu *c = k == p->cur ? &p->cpu : &t->cpu;
+            if (t->state == AOI_T_FREE) continue;
+            fprintf(o, "[dump]   thread %d \"%.15s\" %s%s restart %d futex %#llx x8 %llu x0 %#llx x1 %#llx: pc %s, lr %s\n",
+                    t->tid, t->comm, st[t->state & 3], k == p->cur ? " (current)" : "", t->restart,
+                    (unsigned long long)t->futex_addr, (unsigned long long)c->x[8], (unsigned long long)c->x[0],
+                    (unsigned long long)c->x[1], aoi_proc_where(p, c->pc, w, sizeof w), aoi_proc_where(p, c->x[30], w2, sizeof w2));
+        }
+    }
+    for (i = 0; i < lx_nfw; i++)
+        fprintf(o, "[dump] futex waiter pid %d tid %d key %llx:%llx:%llx val %u woken %d\n", PID(lx_fw[i].p), lx_fw[i].tid,
+                (unsigned long long)lx_fw[i].k0, (unsigned long long)lx_fw[i].k1, (unsigned long long)lx_fw[i].k2,
+                lx_fw[i].val, lx_fw[i].woken);
+    for (i = 0; i < lx_nrl; i++)
+        fprintf(o, "[dump] record lock pid %d ino %llu type %d [%llu, %llu)\n", lx_rl[i].pid, (unsigned long long)lx_rl[i].ino,
+                lx_rl[i].type, (unsigned long long)lx_rl[i].s, (unsigned long long)lx_rl[i].e);
+    fflush(o);
+}
+
 static void lx_unregister(struct aoi_proc *p)
 {
     int i;
