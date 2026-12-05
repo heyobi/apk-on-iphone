@@ -15,6 +15,7 @@ V=20260930
 J=${LTP_JOBS:-4}
 mkdir -p "$OUT"
 cp /etc/resolv.conf "$R/etc/resolv.conf"
+chown -R 0:0 "$R"; chmod 1777 "$R/tmp"                            # (unpacked by the runner's user)
 
 mnt()  { mount -t proc proc "$R/proc"; mount --rbind /dev "$R/dev"; mount -t sysfs sys "$R/sys"; }
 umnt() { umount -l "$R/proc" "$R/dev" "$R/sys" 2>/dev/null; }
