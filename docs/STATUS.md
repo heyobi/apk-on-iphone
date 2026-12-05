@@ -59,6 +59,12 @@ the multiprocessing test files' worker crashes.
   Second run: still 63, now stopped at /proc/PID/oom_score_adj reading 0 after -1000 was
   written: the value is now kept per process. rt_sigaction checks sigsetsize (8) and reads
   the new action before writing the old (one buffer for both gave back the old).
+  **POSIX record locks** (fcntl F_SETLK/F_SETLKW/F_GETLK, and the OFD forms) are now kept
+  in the core by file and process: guest processes share one host process, so host locks
+  never conflicted and every lock was granted (dpkg's lock, SQLite in two processes, LTP's
+  fcntl tests). A process's locks on a file go when it closes a descriptor of it, and all
+  when it ends. OFD locks are owned by the process too (simplification). `run_debian.sh`
+  checks a child sees its parent's lock.
 - **DCZID_EL0 allows `dc zva`, 64-byte blocks** (OpenJDK): it reported DZP (prohibited);
   HotSpot then keeps a block size of 0 yet counts zeroing as available and died building
   its zero_blocks stub (`Field too big for insn`). The interpreter already ran `dc zva`;

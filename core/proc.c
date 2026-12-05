@@ -835,12 +835,92 @@ const char *aoi_proc_exec(struct aoi_proc *p, const char *root, const char *path
     return NULL;
 }
 
+/* ---------- POSIX record locks (fcntl F_GETLK, F_SETLK, F_SETLKW) between guest processes ----------
+ * The guest's processes share one host process, where fcntl locks never conflict: one table
+ * here instead, by file (dev, ino) and owner (the process). dpkg's lock file, SQLite in two
+ * processes, LTP's fcntl tests. A process's locks on a file go when it closes any descriptor
+ * of that file, and all of them when it ends; a child does not inherit them. */
+struct lx_rlock { dev_t dev; ino_t ino; int pid, type; uint64_t s, e; };   /* [s, e); e = ~0: to the end */
+#define LX_RLOCKS 2048
+#define L_ENOLCK 37
+static struct lx_rlock lx_rl[LX_RLOCKS];
+static int lx_nrl;
+static pthread_mutex_t lx_rl_mu = PTHREAD_MUTEX_INITIALIZER;
+
+/* Another owner's lock in the way of (type, [s, e)): its index, or -1. (lx_rl_mu held) */
+static int rl_conflict(dev_t dev, ino_t ino, int pid, int type, uint64_t s, uint64_t e)
+{
+    int i;
+    for (i = 0; i < lx_nrl; i++) {
+        const struct lx_rlock *l = &lx_rl[i];
+        if (l->dev == dev && l->ino == ino && l->pid != pid && l->s < e && s < l->e && (type == 1 || l->type == 1)) return i;
+    }
+    return -1;
+}
+
+/* The owner's locks on the file lose [s, e), split where needed. 0, or -1: the table is full. */
+static int rl_cut(dev_t dev, ino_t ino, int pid, uint64_t s, uint64_t e)
+{
+    int i;
+    for (i = 0; i < lx_nrl; i++) {
+        struct lx_rlock *l = &lx_rl[i];
+        if (l->dev != dev || l->ino != ino || l->pid != pid || l->e <= s || e <= l->s) continue;
+        if (l->s < s && e < l->e) {                                /* from the middle: two pieces */
+            if (lx_nrl == LX_RLOCKS) return -1;
+            lx_rl[lx_nrl] = *l;
+            lx_rl[lx_nrl].s = e;
+            lx_nrl++;
+            l->e = s;
+        } else if (l->s < s) l->e = s;
+        else if (e < l->e) l->s = e;
+        else { lx_rl[i] = lx_rl[--lx_nrl]; i--; }
+    }
+    return 0;
+}
+
+/* Lock (type 0 F_RDLCK, 1 F_WRLCK) or unlock (2) [s, e): 0, L_EAGAIN or L_ENOLCK. */
+static int rl_set(dev_t dev, ino_t ino, int pid, int type, uint64_t s, uint64_t e)
+{
+    int i;
+    if (type != 2 && rl_conflict(dev, ino, pid, type, s, e) >= 0) return L_EAGAIN;
+    if (rl_cut(dev, ino, pid, s, e)) return L_ENOLCK;
+    if (type == 2) return 0;
+    for (i = 0; i < lx_nrl; i++) {                                 /* touching ones of the same type merge */
+        struct lx_rlock *l = &lx_rl[i];
+        if (l->dev == dev && l->ino == ino && l->pid == pid && l->type == type && (l->e == s || e == l->s)) {
+            if (l->s < s) s = l->s;
+            if (l->e > e) e = l->e;
+            lx_rl[i] = lx_rl[--lx_nrl];
+            i--;
+        }
+    }
+    if (lx_nrl == LX_RLOCKS) return L_ENOLCK;
+    lx_rl[lx_nrl].dev = dev; lx_rl[lx_nrl].ino = ino; lx_rl[lx_nrl].pid = pid;
+    lx_rl[lx_nrl].type = type; lx_rl[lx_nrl].s = s; lx_rl[lx_nrl].e = e;
+    lx_nrl++;
+    return 0;
+}
+
+/* A process's locks: on one file (st), or all of them (NULL). */
+static void rl_release(int pid, const struct stat *st)
+{
+    int i;
+    pthread_mutex_lock(&lx_rl_mu);
+    for (i = 0; i < lx_nrl; i++)
+        if (lx_rl[i].pid == pid && (!st || (lx_rl[i].dev == st->st_dev && lx_rl[i].ino == st->st_ino))) {
+            lx_rl[i] = lx_rl[--lx_nrl];
+            i--;
+        }
+    pthread_mutex_unlock(&lx_rl_mu);
+}
+
 static void children_free(struct aoi_proc *p);
 
 void aoi_proc_free(struct aoi_proc *p)
 {
     int i;
     if (p->linux_mode) lx_unregister(p);                           /* no more signals from other processes */
+    if (p->linux_mode) rl_release(PID(p), NULL);                   /* its record locks */
     children_free(p);
     aoi_binder_free(p);
     if (p->input_w > 0) { close(p->input_w); p->input_w = 0; }
@@ -5092,6 +5172,7 @@ uint64_t aoi_proc_syscall(struct aoi_cpu *c)
     }
     case NR_close:
         if (!(f = fd_get(p, a0))) { r = err(L_EBADF); break; }
+        if (lx_nrl && f->kind == AOI_FD_FILE) { struct stat hs; if (!fstat(f->host, &hs)) rl_release(PID(p), &hs); }
         if (a0 > 2 || p->own_stdio || p->vf) { if (f->dir) closedir(f->dir); close(f->host); }
         if (f->kind == AOI_FD_EPOLL) epoll_unref(f->ep);
         if (f->kind == AOI_FD_EVENTFD) ev_ref(p, f, -1);
@@ -5266,12 +5347,48 @@ uint64_t aoi_proc_syscall(struct aoi_cpu *c)
             break;
         }
         case 4: f->nonblock = (a2 & 04000) != 0; r = 0; break;     /* F_SETFL: O_NONBLOCK is what counts */
-        case 5: case 36: {                                         /* F_GETLK, F_OFD_GETLK: nothing in the way */
-            uint16_t unlck = 2;                                    /* (one process: POSIX locks never conflict) */
-            r = put(p, a2, &unlck, 2) ? 0 : err(L_EFAULT);
+        case 5: case 6: case 7: case 36: case 37: case 38: {       /* F_(OFD_)GETLK, SETLK, SETLKW: lx_rl */
+            unsigned char fl[32]; int16_t ty, wh; int64_t s0, len; uint64_t s, e; struct stat fs; int hf, k, own;
+            if (!get(p, a2, fl, 32)) { r = err(L_EFAULT); break; }
+            memcpy(&ty, fl, 2); memcpy(&wh, fl + 2, 2); memcpy(&s0, fl + 8, 8); memcpy(&len, fl + 16, 8);
+            if (ty < 0 || ty > 2 || wh < 0 || wh > 2) { r = err(L_EINVAL); break; }
+            if (f->kind != AOI_FD_FILE || fstat(f->host, &fs)) {   /* pipes, sockets: nothing in the way */
+                if (a1 == 5 || a1 == 36) { int16_t u = 2; r = put(p, a2, &u, 2) ? 0 : err(L_EFAULT); }
+                else r = 0;
+                break;
+            }
+            if (wh == 1) { off_t c = lseek(f->host, 0, SEEK_CUR); s0 += c < 0 ? 0 : (int64_t)c; }
+            else if (wh == 2) s0 += (int64_t)fs.st_size;
+            if (len < 0) { s0 += len; len = -len; }
+            if (s0 < 0) { r = err(L_EINVAL); break; }
+            s = (uint64_t)s0; e = len ? s + (uint64_t)len : ~0ULL;
+            own = PID(p);
+            if (a1 == 5 || a1 == 36) {                             /* who is in the way, if anyone */
+                if (ty == 2) { r = err(L_EINVAL); break; }
+                pthread_mutex_lock(&lx_rl_mu);
+                k = rl_conflict(fs.st_dev, fs.st_ino, own, ty, s, e);
+                if (k >= 0) {
+                    int16_t t2 = (int16_t)lx_rl[k].type, w0 = 0; int64_t st2 = (int64_t)lx_rl[k].s;
+                    int64_t ln = lx_rl[k].e == ~0ULL ? 0 : (int64_t)(lx_rl[k].e - lx_rl[k].s);
+                    int32_t pd = a1 == 36 ? -1 : lx_rl[k].pid;
+                    memcpy(fl, &t2, 2); memcpy(fl + 2, &w0, 2); memcpy(fl + 8, &st2, 8);
+                    memcpy(fl + 16, &ln, 8); memcpy(fl + 24, &pd, 4);
+                } else { int16_t u = 2; memcpy(fl, &u, 2); }
+                pthread_mutex_unlock(&lx_rl_mu);
+                r = put(p, a2, fl, 32) ? 0 : err(L_EFAULT);
+                break;
+            }
+            hf = fcntl(f->host, F_GETFL);                          /* a lock needs the matching access */
+            if (hf >= 0 && ((ty == 0 && (hf & O_ACCMODE) == O_WRONLY) || (ty == 1 && (hf & O_ACCMODE) == O_RDONLY))) {
+                r = err(L_EBADF); break;
+            }
+            pthread_mutex_lock(&lx_rl_mu);
+            k = rl_set(fs.st_dev, fs.st_ino, own, ty, s, e);
+            pthread_mutex_unlock(&lx_rl_mu);
+            if (k == L_EAGAIN && (a1 == 7 || a1 == 38)) r = block_and_retry(p, 2000000);
+            else r = k ? err(k) : 0;
             break;
         }
-        case 6: case 7: case 37: case 38: r = 0; break;            /* F_SETLK(W), F_OFD_SETLK(W): granted (SQLite) */
         case 8: case 10: case 15: case 1024: case 1026: r = 0; break;   /* F_SETOWN, F_SETSIG, F_SETOWN_EX, F_SETLEASE,
                                                                      * F_NOTIFY: accepted, no SIGIO (nginx's worker channels) */
         case 9: case 11: r = 0; break;                             /* F_GETOWN, F_GETSIG: none */

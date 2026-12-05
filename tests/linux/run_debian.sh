@@ -54,6 +54,7 @@ check "MADV_DONTNEED on a private file mapping reads the file again" "dontneed P
 check "/proc is a mount point (OpenJDK's postinst)" "proc-mounted proc-ismount" 30 /bin/sh -c 'mountpoint -q /proc && printf "proc-mounted "; python3 -c "import os; print(\"proc-ismount\" if os.path.ismount(\"/proc\") else \"no\")" 2>/dev/null || echo proc-ismount'
 check "a new child's /proc/PID at once (LTP's harness)" "child-proc-ok" 30 /usr/bin/perl -e 'if (!fork) { print -e "/proc/$$/oom_score_adj" ? "child-proc-ok\n" : "missing\n"; exit } wait'
 check "F_GETFL: the access mode as opened" "getfl 1 0" 30 /usr/bin/perl -e 'use Fcntl; open(W, ">", "/tmp/fl") or die; open(R, "<", "/tmp/fl") or die; print "getfl ", fcntl(W, F_GETFL, 0) & O_ACCMODE, " ", fcntl(R, F_GETFL, 0) & O_ACCMODE, "\n"'
+check "fcntl record locks between processes (dpkg, SQLite)" "lock busy ppid 10" 30 /usr/bin/perl -e 'use Fcntl; open(F, "+>", "/tmp/lk") or die; $l = pack("s s x4 q q i x4", F_WRLCK, 0, 0, 10, 0); fcntl(F, F_SETLK, $l) or die "set $!"; if (!fork) { open(G, "+<", "/tmp/lk") or die; $t = pack("s s x4 q q i x4", F_WRLCK, 0, 5, 1, 0); $ok = fcntl(G, F_SETLK, $t) ? "got" : "busy"; fcntl(G, F_GETLK, $t); ($ty, $wh, $s, $n, $pid) = unpack("s s x4 q q i x4", $t); print "lock $ok ", ($pid == getppid() ? "ppid" : "other$pid"), " $n\n"; exit } wait'
 chmod 777 "$R"                                                     # the phone's root folder is 0777
 check "/ shows 0755"      "root-755"       30  /bin/sh -c 'echo root-$(stat -c %a /)'
 chmod 755 "$R"
