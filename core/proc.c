@@ -4087,7 +4087,7 @@ static int lx_proc_dir(struct aoi_proc *p, const char *g)
 
 /* What /proc/<pid>/... shows of a process, copied under the registry's lock. */
 struct lx_pinfo {
-    int pid, ppid, pgid, sid, tty, nthreads, fg;
+    int pid, ppid, pgid, sid, tty, nthreads, fg, oom_adj;
     char state, comm[16], cmdline[AOI_PATH], exe[AOI_PATH], cwd[AOI_PATH];
     size_t cmdline_len;
     uint64_t steps, rss, vsize;
@@ -4100,7 +4100,7 @@ static void lx_pinfo_of(struct aoi_proc *q, struct lx_pinfo *o)
     int i, busy = 0;
     const char *b = strrchr(q->exe, '/');
     memset(o, 0, sizeof *o);
-    o->pid = PID(q); o->ppid = q->ppid ? q->ppid : 1; o->pgid = q->pgid; o->sid = q->sid;
+    o->pid = PID(q); o->ppid = q->ppid ? q->ppid : 1; o->pgid = q->pgid; o->sid = q->sid; o->oom_adj = q->oom_adj;
     for (i = 0; i < AOI_PROC_THREADS; i++)
         if (q->th[i].state != AOI_T_FREE) { o->nthreads++; if (q->th[i].state == AOI_T_RUN) busy = 1; }
     o->state = q->stopped ? 'T' : busy ? 'R' : 'S';
@@ -4194,7 +4194,7 @@ static int lx_proc_file(struct aoi_proc *p, const char *g, FILE *t)
             fprintf(t, "rootfs / ext4 rw,relatime 0 0\nproc /proc proc rw,nosuid,nodev,noexec 0 0\n"
                        "devpts /dev/pts devpts rw,nosuid,noexec 0 0\ntmpfs /dev/shm tmpfs rw,nosuid,nodev 0 0\n");
         else if (!strcmp(f, "io")) fprintf(t, "rchar: 0\nwchar: 0\nsyscr: 0\nsyscw: 0\nread_bytes: 0\nwrite_bytes: 0\n");
-        else if (!strcmp(f, "oom_score_adj")) fprintf(t, "0\n");
+        else if (!strcmp(f, "oom_score_adj")) fprintf(t, "%d\n", o.oom_adj);
         else if (!strcmp(f, "cgroup")) fprintf(t, "0::/\n");
         else if (!strcmp(f, "limits")) fprintf(t, "Limit                     Soft Limit           Hard Limit           Units\n"
                                                   "Max open files            256                  256                  files\n");
@@ -4872,6 +4872,24 @@ uint64_t aoi_proc_syscall(struct aoi_cpu *c)
         }
         if (f->kind == AOI_FD_DNS) { r = dns_write(p, f, a1, a2); break; }
         if (f->kind == AOI_FD_TTY || f->kind == AOI_FD_PTM) { r = tty_write(p, f, a1, a2); break; }
+        if (p->linux_mode && !strncmp(f->path, "/proc/", 6) && strstr(f->path, "/oom_score_adj")) {   /* kept per */
+            char b[24];                                            /* process, read back (LTP's harness writes */
+            const char *s = f->path + 6;                           /* -1000 and checks) */
+            uint64_t n = a2 < sizeof b - 1 ? a2 : sizeof b - 1;
+            long v;
+            int pid;
+            struct aoi_proc *q;
+            if (!get(p, a1, b, n)) { r = err(L_EFAULT); break; }
+            b[n] = 0;
+            v = strtol(b, NULL, 10);
+            if (v < -1000 || v > 1000) { r = err(L_EINVAL); break; }
+            pid = !strncmp(s, "self", 4) || !strncmp(s, "thread-self", 11) ? PID(p) : atoi(s);
+            pthread_mutex_lock(&lx_mu);
+            if ((q = pid == PID(p) ? p : lx_find(pid))) q->oom_adj = (int)v;
+            pthread_mutex_unlock(&lx_mu);
+            r = q ? a2 : err(L_ESRCH);
+            break;
+        }
         if (f->host <= 2) fflush(stdout);
         r = a2 ? (uint64_t)xfer(p, f->host, a1, a2, 0, nr == NR_write ? -1 : (int64_t)a3) : 0;
         if (r == err(L_EAGAIN) && (f->kind == AOI_FD_PIPE || f->kind == AOI_FD_INET) && !f->nonblock)
@@ -6181,10 +6199,14 @@ uint64_t aoi_proc_syscall(struct aoi_cpu *c)
         break;
     }
     case NR_rt_sigaction:
-        if (a0 < 1 || a0 > 64) { r = err(L_EINVAL); break; }
+    {
+        uint64_t na[4];                                            /* the new action read first: act and */
+        if (a0 < 1 || a0 > 64 || a3 != 8) { r = err(L_EINVAL); break; }   /* oldact may be one buffer */
+        if (a1 && (a0 == 9 || a0 == 19)) { r = err(L_EINVAL); break; }    /* (LTP rt_sigaction*) */
+        if (a1 && !get(p, a1, na, 32)) { r = err(L_EFAULT); break; }
         if (a2 && !put(p, a2, p->sigact[a0], 32)) { r = err(L_EFAULT); break; }
-        if (a1 && (a0 == 9 || a0 == 19)) { r = err(L_EINVAL); break; }
-        if (a1 && !get(p, a1, p->sigact[a0], 32)) { r = err(L_EFAULT); break; }
+        if (a1) memcpy(p->sigact[a0], na, 32);
+    }
         if (a1 && p->trace)
             fprintf(p->trace, "[sig] sigaction(%d): handler %#llx flags %#llx restorer %#llx\n", (int)a0,
                     (unsigned long long)p->sigact[a0][0], (unsigned long long)p->sigact[a0][1], (unsigned long long)p->sigact[a0][2]);

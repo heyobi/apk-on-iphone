@@ -56,6 +56,9 @@ the multiprocessing test files' worker crashes.
   /proc/PID did not exist yet (the tree was refreshed at most every 300 ms) and LTP's
   harness checks /proc/PID/oom_score_adj. Now made at once. F_GETFL reports a file's
   access mode and O_APPEND as opened (it said O_RDWR for every fd).
+  Second run: still 63, now stopped at /proc/PID/oom_score_adj reading 0 after -1000 was
+  written: the value is now kept per process. rt_sigaction checks sigsetsize (8) and reads
+  the new action before writing the old (one buffer for both gave back the old).
 - **DCZID_EL0 allows `dc zva`, 64-byte blocks** (OpenJDK): it reported DZP (prohibited);
   HotSpot then keeps a block size of 0 yet counts zeroing as available and died building
   its zero_blocks stub (`Field too big for insn`). The interpreter already ran `dc zva`;
