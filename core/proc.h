@@ -37,6 +37,7 @@ struct aoi_proc_fd {
     int nreq;                       /* AOI_FD_DNS: bytes of the request so far, in req */
     char *req;
     int seals;                      /* memfd: F_ADD_SEALS so far (not enforced) */
+    unsigned pipesz;                /* a pipe: F_SETPIPE_SZ (0: 65536) */
     int64_t tnext, tint;            /* AOI_FD_TIMERFD: next expiry (monotonic ns, 0: disarmed), interval */
     int tclock;                     /* AOI_FD_TIMERFD: its clock (0 realtime, else monotonic) */
     int evid;                       /* AOI_FD_EVENTFD: its counter in aoi_proc.ev (0: f->count, unshared) */

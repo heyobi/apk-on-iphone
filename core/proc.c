@@ -459,7 +459,7 @@ static int fd_new(struct aoi_proc *p, int host, const char *path, int min)
         if (!p->fd[i].used) {
             p->fd[i].used = 1; p->fd[i].host = host; p->fd[i].dir = NULL; p->fd[i].kind = AOI_FD_FILE;
             p->fd[i].nonblock = 0; p->fd[i].count = 0; p->fd[i].sem = 0; p->fd[i].ep = NULL;
-            p->fd[i].pair = p->fd[i].end = p->fd[i].ptype = p->fd[i].seals = p->fd[i].evid = p->fd[i].cloexec = 0;
+            p->fd[i].pair = p->fd[i].end = p->fd[i].ptype = p->fd[i].seals = p->fd[i].pipesz = p->fd[i].evid = p->fd[i].cloexec = 0;
             if (p->fd[i].path != path) join(p->fd[i].path, AOI_PATH, "", path);
             return i;
         }
@@ -1809,6 +1809,8 @@ static int proc_file(struct aoi_proc *p, const char *g)
     } else if (!strcmp(g, "/proc/cpuinfo")) {
         fprintf(t, "processor\t: 0\nBogoMIPS\t: 48.00\nFeatures\t: fp asimd aes pmull sha1 sha2 crc32 atomics\nCPU implementer\t: 0x61\n"
                    "CPU architecture: 8\nCPU variant\t: 0x0\nCPU part\t: 0x000\nCPU revision\t: 0\n\n");
+    } else if (!strcmp(g, "/proc/sys/fs/pipe-max-size")) {         /* (F_SETPIPE_SZ: LTP fcntl30) */
+        fprintf(t, "1048576\n");
     } else if (!strcmp(g, "/proc/sys/kernel/randomize_va_space")) {
         fprintf(t, "2\n");
     } else if (!strcmp(g, "/proc/sys/kernel/random/boot_id")) {   /* libcutils' ashmem names its regions with it */
@@ -5495,7 +5497,14 @@ uint64_t aoi_proc_syscall(struct aoi_cpu *c)
         case 9: case 11: r = 0; break;                             /* F_GETOWN, F_GETSIG: none */
         case 16: { uint8_t z[8] = { 0 }; r = put(p, a2, z, 8) ? 0 : err(L_EFAULT); break; }   /* F_GETOWN_EX */
         case 1025: r = 2; break;                                   /* F_GETLEASE: F_UNLCK */
-        case 1031: case 1032: r = 65536; break;                    /* F_SETPIPE_SZ, F_GETPIPE_SZ */
+        case 1031: {                                               /* F_SETPIPE_SZ: a power of two, kept */
+            unsigned sz = 4096;
+            if (a2 > 1048576) { r = err(L_EPERM); break; }
+            while (sz < a2) sz <<= 1;
+            f->pipesz = sz; r = sz;
+            break;
+        }
+        case 1032: r = f->pipesz ? f->pipesz : 65536; break;      /* F_GETPIPE_SZ */
         case 1033: case 1034:                                      /* F_ADD_SEALS, F_GET_SEALS: memfds only */
             if (strncmp(f->path, "memfd:", 6)) { r = err(L_EINVAL); break; }
             if (a1 == 1034) { r = (uint64_t)f->seals; break; }
