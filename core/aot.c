@@ -28,8 +28,9 @@ static int identify(int fd, uint8_t id[20], int *idlen, uint64_t x[3])
     uint16_t phentsize, phnum;
     int i, found = 0;
     *idlen = 0;
-    if (!rd_at(fd, 0, eh, 64) || memcmp(eh, "\177ELF\2\1", 6) || *(uint16_t *)(eh + 18) != 183) return 0;
+    if (!rd_at(fd, 0, eh, 64) || memcmp(eh, "\177ELF\2\1", 6) || eh[18] != 183 || eh[19]) return 0;
     memcpy(&phoff, eh + 32, 8); memcpy(&phentsize, eh + 54, 2); memcpy(&phnum, eh + 56, 2);
+    if (phentsize != sizeof ph || phoff > UINT64_MAX - (uint64_t)phnum * phentsize) return 0;
     for (i = 0; i < phnum; i++) {
         uint32_t type, flags;
         uint64_t off, vaddr, filesz;
@@ -43,7 +44,7 @@ static int identify(int fd, uint8_t id[20], int *idlen, uint64_t x[3])
                 uint32_t namesz, descsz, ntype;
                 memcpy(&namesz, note + p, 4); memcpy(&descsz, note + p + 4, 4); memcpy(&ntype, note + p + 8, 4);
                 {
-                    uint64_t name = p + 12, desc = name + ((namesz + 3) & ~3u);
+                    uint64_t name = p + 12, desc = name + (((uint64_t)namesz + 3) & ~3ULL);
                     if (desc + descsz > filesz) break;
                     if (ntype == 3 && namesz == 4 && !memcmp(note + name, "GNU", 4) && descsz <= 20) {
                         memcpy(id, note + desc, descsz); *idlen = (int)descsz;
@@ -56,34 +57,94 @@ static int identify(int fd, uint8_t id[20], int *idlen, uint64_t x[3])
     return found && *idlen;
 }
 
-void aoi_aot_mapped(struct aoi_proc *p, uint64_t a, uint64_t len, uint64_t off, int fd)
+struct aoi_aot_image aoi_aot_lookup(uint64_t a, uint64_t len, uint64_t off, int fd)
 {
+    const struct aoi_aot_image none = { NULL, 0 };
+    const char *env;
     uint8_t id[20];
-    uint64_t x[3], bias;
-    int idlen, i, k;
-    if (!aoi_aot_libs[0] || !p->linux_mode || p->cpu.naot >= AOI_AOT_MAX) return;
-    {
-        static int off = -1;                                       /* AOI_AOT=0: interpreted only */
-        if (off < 0) { const char *e = getenv("AOI_AOT"); off = e && e[0] == '0'; }
-        if (off) return;
-    }
-    if (!identify(fd, id, &idlen, x)) return;
+    uint64_t x[3] = {0}, end;
+    int idlen, i;
+    if (!aoi_aot_libs[0] || !len || a + len < a) return none;
+    env = getenv("AOI_AOT");
+    if (env && env[0] == '0') return none;
+    if (!identify(fd, id, &idlen, x) || !x[2] || x[0] + x[2] < x[0] || x[1] + x[2] < x[1]) return none;
+    end = x[1] + x[2];
     for (i = 0; aoi_aot_libs[i]; i++) {
         const struct aoi_aot_lib *L = aoi_aot_libs[i];
+        uint64_t lo, hi, file_lo, bias;
         if (L->build_id_len != idlen || memcmp(L->build_id, id, (size_t)idlen)) continue;
-        if (x[0] != x[1]) return;                                  /* (translated with vaddr = file offset) */
-        bias = a - off;
-        if (L->text_lo < off || L->text_hi > off + len) return;   /* not this mapping's part of the file */
-        for (k = -1; k < AOI_PROC_THREADS; k++) {
-            struct aoi_cpu *c = k < 0 ? &p->cpu : &p->th[k].cpu;
-            int n = c->naot;
-            if (n >= AOI_AOT_MAX) continue;
-            c->aot_lo[n] = bias + L->text_lo;
-            c->aot_hi[n] = bias + L->text_hi;
-            c->aot_biases[n] = bias;
-            c->aot_lib[n] = L;
-            c->naot = n + 1;
+        /* Page tables include padding at the edges. Only the bytes in the executable
+         * PT_LOAD can have been translated. The mapping must cover all of them. */
+        if (L->text_lo / AOI_VM_PAGE < x[1] / AOI_VM_PAGE ||
+            (L->text_hi - 1) / AOI_VM_PAGE > (end - 1) / AOI_VM_PAGE) return none;
+        lo = L->text_lo < x[1] ? x[1] : L->text_lo;
+        hi = L->text_hi > end ? end : L->text_hi;
+        file_lo = x[0] + (lo - x[1]);
+        if (hi <= lo || file_lo < off || file_lo - off >= len || hi - lo > len - (file_lo - off)) return none;
+        bias = a + (file_lo - off) - lo;
+        if (bias % AOI_VM_PAGE) return none;
+        return (struct aoi_aot_image){ L, bias };
+    }
+    return none;
+}
+
+static void attach(struct aoi_proc *p, struct aoi_aot_image image)
+{
+    const struct aoi_aot_lib *L = image.lib;
+    uint64_t lo, hi, a;
+    int i, k;
+    if (!L || p->cpu.naot >= AOI_AOT_MAX) return;
+    lo = image.bias + L->text_lo;
+    hi = image.bias + L->text_hi;
+    if (lo >= hi || hi > p->vm.size) return;
+    for (i = 0; i < p->cpu.naot; i++)
+        if (lo < p->cpu.aot_hi[i] && hi > p->cpu.aot_lo[i]) return;
+    for (a = lo; a < hi; a += AOI_VM_PAGE)
+        if ((p->vm.prot[a / AOI_VM_PAGE] & (AOI_PROT_X | AOI_PROT_W | AOI_PROT_MISSING)) != AOI_PROT_X) return;
+    for (k = -1; k < AOI_PROC_THREADS; k++) {
+        struct aoi_cpu *c = k < 0 ? &p->cpu : &p->th[k].cpu;
+        int n = c->naot;
+        if (n >= AOI_AOT_MAX || (k >= 0 && p->th[k].state == AOI_T_FREE)) continue;
+        c->aot_lo[n] = lo;
+        c->aot_hi[n] = hi;
+        c->aot_biases[n] = image.bias;
+        c->aot_lib[n] = L;
+        c->naot = n + 1;
+    }
+}
+
+void aoi_aot_activate(struct aoi_proc *p)
+{
+    attach(p, p->exec_aot[0]);
+    attach(p, p->exec_aot[1]);
+    memset(p->exec_aot, 0, sizeof p->exec_aot);
+}
+
+void aoi_aot_mapped(struct aoi_proc *p, uint64_t a, uint64_t len, uint64_t off, int fd)
+{
+    if (p->linux_mode && p->cpu.naot < AOI_AOT_MAX) attach(p, aoi_aot_lookup(a, len, off, fd));
+}
+
+/* A table is valid only for the original read-only executable mapping. Drop
+ * the whole table even if just one of its pages changes. */
+void aoi_aot_unmapped(struct aoi_proc *p, uint64_t a, uint64_t len)
+{
+    int k, i;
+    if (!p->cpu.naot || !len) return;
+    for (i = 0; i < p->cpu.naot; i++)
+        if (a < p->cpu.aot_hi[i] && a + len > p->cpu.aot_lo[i]) break;
+    if (i == p->cpu.naot) return;
+    for (k = -1; k < AOI_PROC_THREADS; k++) {
+        struct aoi_cpu *c = k < 0 ? &p->cpu : &p->th[k].cpu;
+        for (i = c->naot - 1; i >= 0; i--) {
+            int n;
+            if (a >= c->aot_hi[i] || a + len <= c->aot_lo[i]) continue;
+            n = --c->naot;
+            c->aot_lo[i] = c->aot_lo[n];
+            c->aot_hi[i] = c->aot_hi[n];
+            c->aot_biases[i] = c->aot_biases[n];
+            c->aot_lib[i] = c->aot_lib[n];
+            c->aot_last = 0;
         }
-        return;
     }
 }

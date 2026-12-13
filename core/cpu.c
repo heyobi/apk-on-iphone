@@ -197,8 +197,7 @@ enum aoi_stop aoi_cpu_run(struct aoi_cpu *c, uint64_t max_steps)
     int bs = 1;                                                    /* at a block start: ask the accelerator */
 #endif
 #ifdef AOI_AOT
-    const int aot_on = c->naot != 0;                               /* (no translated library: no block tracking;
-                                                                    * one mapped meanwhile counts from the next call) */
+    int aot_on = c->naot != 0;
 #endif
     c->stop = AOI_RUN;
     while (c->stop == AOI_RUN) {
@@ -350,6 +349,10 @@ enum aoi_stop aoi_cpu_run(struct aoi_cpu *c, uint64_t max_steps)
         } else if (insn == 0xd4000001u) { BODY(8)                          /* svc #0 */
             uint64_t r = c->syscall ? c->syscall(c) : aoi_linux_syscall(c);
             cpage_va = 1;
+#ifdef AOI_AOT
+            aot_on = c->naot != 0;                                 /* execve, mmap or a mapping change */
+            bs = 1;
+#endif
             if (c->stop == AOI_RUN) c->x[0] = r;
             else if (c->stop == AOI_STOP_YIELD) { c->x[0] = r; c->pc = next; break; }
             else if (c->stop == AOI_STOP_NEWPC) { c->stop = AOI_RUN; continue; }

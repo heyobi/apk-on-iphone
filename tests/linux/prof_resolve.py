@@ -177,12 +177,15 @@ class Lib:
                 self.syms = merge_eh(self.syms, eh)
         self.starts = [s[0] for s in self.syms]
 
-    def name_of(self, off):
-        va = off
+    def virtual_address(self, off):
+        """LXRUN_PROF records file offsets. ELF symbols and aotgen use virtual addresses."""
         for p_offset, p_vaddr, p_filesz in self.loads:
             if p_offset <= off < p_offset + p_filesz:
-                va = off - p_offset + p_vaddr
-                break
+                return off - p_offset + p_vaddr
+        return off
+
+    def name_of(self, off):
+        va = self.virtual_address(off)
         i = bisect.bisect_right(self.starts, va) - 1
         if i < 0:
             return "?"

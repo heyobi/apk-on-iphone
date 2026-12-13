@@ -653,7 +653,7 @@ static uint16_t u16(const uint8_t *b) { return (uint16_t)(b[0] | b[1] << 8); }
 static uint32_t u32(const uint8_t *b) { return (uint32_t)u16(b) | (uint32_t)u16(b + 2) << 16; }
 static uint64_t u64(const uint8_t *b) { return (uint64_t)u32(b) | (uint64_t)u32(b + 4) << 32; }
 
-static const char *load_elf(struct aoi_proc *p, const char *guest, struct loaded *L)
+static const char *load_elf(struct aoi_proc *p, const char *guest, struct loaded *L, struct aoi_aot_image *image)
 {
     /* The segments are mapped from the file (aoi_vm_map_file: the file's own pages where
      * the alignment allows), not read whole into host memory and copied: Claude Code's
@@ -721,6 +721,8 @@ static const char *load_elf(struct aoi_proc *p, const char *guest, struct loaded
             if (fsz) {                                             /* each segment its own record, as */
                 note_map(p, va + L->bias, fsz, off, g);            /* Linux lists them (and MADV_DONTNEED */
                 mark_file(p, va + L->bias, fsz, off, size);        /* reads them again from the file) */
+                if ((fl & 1) && !image->lib)
+                    *image = aoi_aot_lookup(va + L->bias, fsz, off, fd);
             }
             pr = (fl & 4 ? AOI_PROT_R : 0) | (fl & 2 ? AOI_PROT_W : 0) | (fl & 1 ? AOI_PROT_X : 0);
             for (a = down(va, PAGE); a < up(va + msz, PAGE); a += PAGE) prot[(a - lo) / PAGE] |= (uint8_t)pr;
@@ -780,9 +782,9 @@ const char *aoi_proc_exec(struct aoi_proc *p, const char *root, const char *path
     while (envp && envp[envc]) envc++;
     if (envc >= AOI_ARGS) return "too many environment variables";
 
-    if ((e = load_elf(p, path, &prog))) return e;
+    if ((e = load_elf(p, path, &prog, &p->exec_aot[0]))) return e;
     resolve(p, "/", path, 1, p->exe);
-    if (prog.interp[0]) { if ((e = load_elf(p, prog.interp, &interp))) return e; }
+    if (prog.interp[0]) { if ((e = load_elf(p, prog.interp, &interp, &p->exec_aot[1]))) return e; }
     else interp = prog;
 
     if (IS_ERR(aoi_vm_map(&p->vm, STACK_TOP - STACK_SIZE, STACK_SIZE, AOI_PROT_R | AOI_PROT_W, 1)))
@@ -1915,6 +1917,7 @@ static uint64_t sys_mmap_f(struct aoi_proc *p, uint64_t addr, uint64_t len, int 
     a = aoi_vm_map(&p->vm, fixed ? addr : (addr ? down(addr, PAGE) : 0), len,
                    f ? AOI_PROT_R | AOI_PROT_W : prot & 7, fixed);
     if (IS_ERR(a)) return a;
+    if (fixed) aoi_aot_unmapped(p, a, len);
     if (!f) return a;
     if (f) {                                                       /* private, copy-on-write view of the file */
         struct stat st;
@@ -1925,7 +1928,6 @@ static uint64_t sys_mmap_f(struct aoi_proc *p, uint64_t addr, uint64_t len, int 
         if (prot & 4) {                                            /* glibc's string functions on the host (core/lxfast.c) */
             uint64_t page = aoi_lxfast_mapped(p, a, len, off, f->host, f->path);
             if (page) note_map(p, page, PAGE, 0, "[lxfast]");
-            aoi_aot_mapped(p, a, len, off, f->host);               /* translated ahead of time (core/aot.c) */
         }
         {                                                          /* Skia's raster stages natively (core/hle.c): */
             size_t n = strlen(f->path);                            /* libhwui's code segment (vaddr = offset) */
@@ -1954,6 +1956,7 @@ static uint64_t sys_mmap_f(struct aoi_proc *p, uint64_t addr, uint64_t len, int 
         }
     }
     aoi_vm_protect(&p->vm, a, len, prot & 7);
+    if (prot & AOI_PROT_X) aoi_aot_mapped(p, a, len, off, f->host);
     return a;
 }
 
@@ -3829,6 +3832,7 @@ static uint64_t vfork_exec(struct aoi_proc *p, struct aoi_cpu *c, uint64_t pa, u
         aoi_proc_free(np); free(np);
         return err(L_ENOEXEC);
     }
+    if (p->linux_mode) aoi_aot_activate(np);                       /* both in-place exec and a vfork child */
     if (!p->vf || p->cur != p->vf->thread) return exec_replace(p, c, np);   /* Linux mode: execve in place */
     snprintf(np->data, sizeof np->data, "%s", p->data);
     snprintf(np->cwd, sizeof np->cwd, "%s", p->cwd);
@@ -4131,6 +4135,7 @@ void aoi_proc_linux(struct aoi_proc *p, const char *cwd)
     char g[AOI_PATH], h[AOI_PATH];
     struct stat st;
     p->linux_mode = 1;
+    aoi_aot_activate(p);
     p->uid = 0;
     p->umask = 022;
     umask(0);                                                      /* (the guest's: p->umask, applied here) */
@@ -6175,6 +6180,7 @@ uint64_t aoi_proc_syscall(struct aoi_cpu *c)
         r = (uint64_t)(int64_t)aoi_vm_unmap(&p->vm, a0, a1);
         if (!r) {                                                  /* a shared mapping's pad, around it */
             uint64_t s0 = down(a0, PAGE), e0 = up(a0 + a1, PAGE), x;
+            aoi_aot_unmapped(p, a0, a1);
             for (x = e0; x < p->vm.size && (x & (SHARED_PAGE - 1)) && (p->vm.prot[x / PAGE] & AOI_PROT_SLACK); x += PAGE) {}
             if (x > e0) aoi_vm_unmap(&p->vm, e0, x - e0);
             for (x = s0; x >= PAGE && (x & (SHARED_PAGE - 1)) && (p->vm.prot[(x - PAGE) / PAGE] & AOI_PROT_SLACK); x -= PAGE) {}
@@ -6187,6 +6193,7 @@ uint64_t aoi_proc_syscall(struct aoi_cpu *c)
         break;
     case NR_mprotect:
         r = (uint64_t)(int64_t)aoi_vm_protect(&p->vm, a0, a1, (int)a2 & 7);
+        if (!r && (a2 & (AOI_PROT_X | AOI_PROT_W)) != AOI_PROT_X) aoi_aot_unmapped(p, a0, a1);
         break;
     case NR_mremap: {                                              /* move-and-copy */
         uint64_t na, keep, prot0;
@@ -6194,7 +6201,10 @@ uint64_t aoi_proc_syscall(struct aoi_cpu *c)
         if (a0 % PAGE || (fixed && (a4 % PAGE || !(a3 & 1)))) { r = err(L_EINVAL); break; }
         if (!mapped(p, a0, a1 ? a1 : 1)) { r = err(L_EFAULT); break; }
         if (!fixed && a2 <= a1) {                                  /* shrink in place */
-            if (up(a2, PAGE) < up(a1, PAGE)) aoi_vm_unmap(&p->vm, a0 + up(a2, PAGE), up(a1, PAGE) - up(a2, PAGE));
+            if (up(a2, PAGE) < up(a1, PAGE)) {
+                aoi_vm_unmap(&p->vm, a0 + up(a2, PAGE), up(a1, PAGE) - up(a2, PAGE));
+                aoi_aot_unmapped(p, a0 + up(a2, PAGE), up(a1, PAGE) - up(a2, PAGE));
+            }
             r = a0;
             break;
         }
@@ -6205,6 +6215,7 @@ uint64_t aoi_proc_syscall(struct aoi_cpu *c)
             prot0 = p->vm.prot[a0 / PAGE] & 7;
             na = aoi_vm_map(&p->vm, fixed ? a4 : 0, a1, (int)prot0 | AOI_PROT_W, fixed);
             if (IS_ERR(na)) { r = na; break; }
+            if (fixed) aoi_aot_unmapped(p, na, a1);
             {                                                      /* a file's pages (V8 remapping the builtins */
                 char w[256];                                       /* of libchrome's .text, then checking both */
                 aoi_proc_where(p, a0, w, sizeof w);                /* views agree): the source keeps them */
@@ -6222,6 +6233,7 @@ uint64_t aoi_proc_syscall(struct aoi_cpu *c)
             }
             uffd_fill(p, a0, a1);                                  /* (missing source pages move as zero) */
             aoi_vm_move(&p->vm, na, a0, a1);
+            aoi_aot_unmapped(p, a0, a1);
             aoi_vm_protect(&p->vm, na, a1, (int)prot0);
             aoi_vm_set_missing(&p->vm, a0, a1, 1);
             r = na;
@@ -6231,6 +6243,7 @@ uint64_t aoi_proc_syscall(struct aoi_cpu *c)
         prot0 = p->vm.prot[a0 / PAGE] & 7;
         na = aoi_vm_map(&p->vm, fixed ? a4 : 0, a2, AOI_PROT_R | AOI_PROT_W, fixed);
         if (IS_ERR(na)) { r = na; break; }
+        if (fixed) aoi_aot_unmapped(p, na, a2);
         keep = a1 < a2 ? a1 : a2;
         {                                                          /* page by page: the source may be sparse */
             uint64_t o;
@@ -6242,6 +6255,7 @@ uint64_t aoi_proc_syscall(struct aoi_cpu *c)
         }
         aoi_vm_protect(&p->vm, na, a2, (int)prot0);
         aoi_vm_unmap(&p->vm, a0, a1);
+        aoi_aot_unmapped(p, a0, a1);
         r = na;
         break;
     }

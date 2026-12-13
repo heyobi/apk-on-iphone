@@ -169,6 +169,13 @@ libraries, 24 MB of objects; outputs identical to the interpreter's on every com
 Next: smaller code (memory helpers out of line), per-build tables generated in CI for the
 app's AlmaLinux image, then the app.
 
+Main executables too (YiYi, pocketdistro PR 6): the program and its ELF interpreter are
+matched by build-id while exec still holds them and attached when Linux mode starts (and on
+execve, vfork children included); tables use ELF virtual addresses, so ET_EXEC programs
+(Debian's python3.13) fit; a table is dropped when any of its pages is unmapped, remapped
+or made writable. Debian's bash and python3.13 translated: bash loop 25.1 -> 10.9 s, Python
+json/re/hashlib 2.0 -> 0.8 s, outputs identical on 11 workloads (`tests/linux/run_aot.sh`).
+
 **Fast start ("zygote", `aoi_proc_zygote`)**: exec of a registered interpreted program
 (dnf: `/usr/bin/dnf-3`) resumes a process that `tests/linux/zygote-dnf.py` saved right after
 dnf's imports (`/dev/aoi_snapshot`), loading only its memory and registers

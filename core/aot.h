@@ -1,4 +1,4 @@
-/* Ahead-of-time translated guest libraries (core/aot.c, tools/aotgen.c).
+/* Ahead-of-time translated guest executables and libraries (core/aot.c, tools/aotgen.c).
  *
  * tools/aotgen.c reads a guest shared library (an exact build: its GNU build-id) and writes
  * C: per 4 KiB page of its code, one function that runs the guest's blocks from a block
@@ -31,9 +31,19 @@ struct aoi_aot_lib {
 /* The libraries this build carries (generated tables; empty without them). */
 extern const struct aoi_aot_lib *const aoi_aot_libs[];
 
+/* Match while the loader still holds the file, before Linux mode is selected.
+ * The bias translates ELF virtual addresses, not file offsets, to guest addresses. */
+struct aoi_aot_image {
+    const struct aoi_aot_lib *lib;
+    uint64_t bias;
+};
+struct aoi_aot_image aoi_aot_lookup(uint64_t a, uint64_t len, uint64_t off, int fd);
+void aoi_aot_activate(struct aoi_proc *p);
+
 /* A process mapped a file executable at guest address a (len bytes from offset off; fd:
  * the host file): if a carried library's build matches, its code runs translated. */
 void aoi_aot_mapped(struct aoi_proc *p, uint64_t a, uint64_t len, uint64_t off, int fd);
+void aoi_aot_unmapped(struct aoi_proc *p, uint64_t a, uint64_t len);
 
 /* Calls into translated code, and instructions they ran (LXRUN_STATS). */
 extern uint64_t aoi_aot_runs, aoi_aot_insns;

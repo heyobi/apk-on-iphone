@@ -1,9 +1,9 @@
-/* aotgen: a guest aarch64 shared library -> C, translated ahead of time (core/aot.h).
+/* aotgen: a guest aarch64 executable or shared library -> C (core/aot.h).
  *
  * usage: aotgen LIBRARY NAME OUT.c [PAGES]
  *   PAGES: a file of page addresses (hex, one per line) to translate, from a profile
  *   (tests/linux/prof_pages.py); or, named *.ranges, "start end" address ranges (hot
- *   functions: tests/linux/prof_funcs.py) - only their instructions are translated, the
+ *   functions, in ELF virtual addresses: tests/linux/prof_funcs.py) - only their instructions are translated, the
  *   rest of their pages leaves to the interpreter. Default: everything.
  *
  * Every instruction of the library's .text becomes C in a function per 4 KiB page; a jump
@@ -526,7 +526,9 @@ int main(int argc, char **argv)
             }
         }
     }
-    if (!x_sz || x_off != x_vaddr || !idlen) { fprintf(stderr, "needs an executable segment at vaddr = offset and a build-id\n"); return 1; }
+    if (!x_sz || !idlen || x_off > img_len || x_sz > img_len - x_off || x_vaddr > UINT64_MAX - x_sz) {
+        fprintf(stderr, "needs a valid executable segment and a build-id\n"); return 1;
+    }
     {   /* .text */
         const uint8_t *sh = img + shoff, *strs;
         uint64_t stroff;
@@ -540,7 +542,9 @@ int main(int argc, char **argv)
             if (!strcmp((const char *)strs + name, ".text")) { text_lo = addr; text_hi = addr + size; }
         }
     }
-    if (!text_hi) { fprintf(stderr, "no .text\n"); return 1; }
+    if (text_hi <= text_lo || text_lo < x_vaddr || text_hi > x_vaddr + x_sz || text_hi > UINT64_MAX - 4095) {
+        fprintf(stderr, "needs .text inside the executable segment\n"); return 1;
+    }
     if (!(o = fopen(argv[3], "w"))) { perror(argv[3]); return 1; }
     fprintf(o, "/* %s translated ahead of time by tools/aotgen.c - generated, do not edit */\n", argv[2]);
     fprintf(o, "#include \"cpu_impl.h\"\n#include \"aot.h\"\n#define B (c->aot_bias)\n#define AOT_BUDGET 200000\n");

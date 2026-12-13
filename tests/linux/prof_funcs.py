@@ -4,7 +4,7 @@ fewest functions (by samples) that hold COVER of that library's samples.
 Function bounds come from the libraries' symbols (the debuginfo files in ROOT/usr/lib/debug
 when installed, as prof_resolve.py finds them); a sample outside any known function brings
 the 512 bytes around it. Writes, per library, OUTDIR/<basename>.ranges: "start end" in hex
-(file offsets = virtual addresses), one range per line.
+(ELF virtual addresses), one range per line.
 usage: prof_funcs.py ROOT COVER OUTDIR PROFILE...   (COVER: 0.97 = 97%)
 PROF_EXCLUDE=REGEX leaves out functions whose names match (glibc's string functions,
 which core/lxfast.c already runs on the host)."""
@@ -32,14 +32,15 @@ for (path, off), c in samples.items():
         libs[path] = Lib(root, path)
     L = libs[path]
     starts = getattr(L, "starts", [])             # (not an ELF file: none)
-    i = bisect.bisect_right(starts, off) - 1      # (vaddr = offset for the libraries aotgen takes)
-    if i >= 0 and L.syms[i][1] and off < L.syms[i][0] + L.syms[i][1]:
+    va = L.virtual_address(off)
+    i = bisect.bisect_right(starts, va) - 1
+    if i >= 0 and L.syms[i][1] and va < L.syms[i][0] + L.syms[i][1]:
         start, size, fname = L.syms[i]
         if EXCLUDE and EXCLUDE.search(fname or ""):
             continue
         funcs[(path, start, start + size)] += c
     else:
-        funcs[(path, max(0, off - 256) & ~3, (off + 256) & ~3)] += c
+        funcs[(path, max(0, va - 256) & ~3, (va + 256) & ~3)] += c
 
 total = sum(funcs.values())
 acc, chosen = 0, collections.defaultdict(list)

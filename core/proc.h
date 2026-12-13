@@ -13,6 +13,7 @@
 
 #include "cpu.h"
 #include "vm.h"
+#include "aot.h"
 
 #include <stdio.h>
 
@@ -181,6 +182,7 @@ struct aoi_proc {
      * root, with real fork() and execve(), process ids, groups and signals between processes.
      * Off for Android, whose code paths stay as they were. */
     int linux_mode;
+    struct aoi_aot_image exec_aot[2];  /* pending main program and PT_INTERP, until Linux mode */
     int pid, ppid, pgid, sid;       /* 0: GUEST_PID / 1 (Android's single process) */
     volatile uint64_t xsig;         /* signals sent by other processes (bit sig-1), taken between slices */
     int term_sig;                   /* the signal that ended the process (wait status), or 0 */
