@@ -1180,8 +1180,7 @@ static int sig_undef(struct aoi_proc *p)
     put32(info, 8, 1);                                             /* ILL_ILLOPC */
     put64(info, 16, p->cpu.pc);
     p->th[p->cur].sigmask &= ~SIGBIT(4);                           /* a synchronous fault is never blocked */
-    if (p->trace) fprintf(p->trace, "[proc] SIGILL at %#llx insn %#x
-", (unsigned long long)p->cpu.pc, p->cpu.fault_insn);
+    if (p->trace) fprintf(p->trace, "[proc] SIGILL at %#llx insn %#x\n", (unsigned long long)p->cpu.pc, p->cpu.fault_insn);
     if (!sig_deliver(p, 4, info, p->cpu.pc)) return 0;
     p->cpu.stop = AOI_RUN;
     return 1;

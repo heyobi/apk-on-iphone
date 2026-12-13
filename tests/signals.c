@@ -55,10 +55,7 @@ static void on_ill(int sig, void *info, void *uc)
     mc[33] += 4;
 }
 
-__asm__(".globl sm3_probe
- sm3_probe: .inst 0xce63c004
- ret
-");   /* sm3partw1 v4.4s, v0.4s, v3.4s */
+__asm__(".globl sm3_probe\n sm3_probe: .inst 0xce63c004\n ret\n");   /* sm3partw1 v4.4s, v0.4s, v3.4s */
 void sm3_probe(void);
 
 static void on_usr1(int sig, void *info, void *uc) { (void)sig; (void)info; (void)uc; usr1_count++; }
