@@ -475,6 +475,21 @@ static int insn(uint32_t w, uint64_t pc)
 static uint8_t *img;
 static size_t img_len;
 
+/* The executable PT_LOAD segments (a Bun executable such as Claude Code has several, each
+ * with a .text of its own): the instruction at pc, if one holds it. */
+static uint64_t xs_off[16], xs_va[16], xs_sz[16];
+static int nxs;
+static int code_at(uint64_t pc, uint32_t *w)
+{
+    int i;
+    for (i = 0; i < nxs; i++)
+        if (pc >= xs_va[i] && pc + 4 <= xs_va[i] + xs_sz[i] && xs_off[i] + (pc - xs_va[i]) + 4 <= img_len) {
+            memcpy(w, img + xs_off[i] + (pc - xs_va[i]), 4);
+            return 1;
+        }
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     FILE *f;
@@ -516,6 +531,7 @@ int main(int argc, char **argv)
         uint64_t off, va, sz;
         memcpy(&type, p, 4); memcpy(&flags, p + 4, 4); memcpy(&off, p + 8, 8); memcpy(&va, p + 16, 8); memcpy(&sz, p + 32, 8);
         if (type == 1 && (flags & 1) && !x_sz) { x_off = off; x_vaddr = va; x_sz = sz; }
+        if (type == 1 && (flags & 1) && nxs < 16) { xs_off[nxs] = off; xs_va[nxs] = va; xs_sz[nxs] = sz; nxs++; }
         if (type == 4) {
             uint64_t q = off;
             while (q + 12 <= off + sz) {
@@ -541,6 +557,20 @@ int main(int argc, char **argv)
             memcpy(&addr, sh + (uint64_t)i * shentsize + 16, 8); memcpy(&size, sh + (uint64_t)i * shentsize + 32, 8);
             if (!strcmp((const char *)strs + name, ".text")) { text_lo = addr; text_hi = addr + size; }
         }
+    }
+    if (getenv("AOTGEN_SEGMENT")) {                                /* several executable segments (Bun): */
+        int k = atoi(getenv("AOTGEN_SEGMENT"));                    /* a table for the k-th, over the span */
+        uint64_t lo = UINT64_MAX, hi = 0, slo, shi;                /* of its pages asked for (core/aot.c */
+        if (k < 0 || k >= nxs) { fprintf(stderr, "no executable segment %d\n", k); return 3; }   /* matches each) */
+        slo = xs_va[k] & ~0xfffULL; shi = (xs_va[k] + xs_sz[k] + 0xfff) & ~0xfffULL;
+        for (i = 0; i < nwant; i++) if (want[i] >= slo && want[i] < shi) {
+            if (want[i] < lo) lo = want[i];
+            if (want[i] + 4096 > hi) hi = want[i] + 4096;
+        }
+        if (hi <= lo) { fprintf(stderr, "no pages asked for in segment %d\n", k); return 3; }
+        text_lo = lo; text_hi = hi;
+        xs_off[0] = xs_off[k]; xs_va[0] = xs_va[k]; xs_sz[0] = xs_sz[k]; nxs = 1;
+        x_off = xs_off[0]; x_vaddr = xs_va[0] & ~0xfffULL; x_sz = shi - x_vaddr;
     }
     if (text_hi <= text_lo || text_lo < x_vaddr || text_hi > x_vaddr + x_sz || text_hi > UINT64_MAX - 4095) {
         fprintf(stderr, "needs .text inside the executable segment\n"); return 1;
@@ -576,10 +606,10 @@ int main(int argc, char **argv)
             uint64_t pc = pg + 4u * (unsigned)k;
             uint32_t w = 0;
             int r;
-            if (pc >= x_vaddr && pc + 4 <= x_vaddr + x_sz) memcpy(&w, img + (pc - x_vaddr + x_off), 4);
+            int have = code_at(pc, &w);
             fprintf(o, "L%d: ", k);
             total++;
-            r = inr[k] && (pc >= x_vaddr && pc + 4 <= x_vaddr + x_sz) ? insn(w, pc) : 0;
+            r = inr[k] && have ? insn(w, pc) : 0;
             if (r == 1) { fprintf(o, " n++;\n"); translated++; nins++; }
             else if (r == 2) { fprintf(o, "\n"); translated++; nins++; }
             else if (inr[k]) fprintf(o, "c->pc = B + 0x%llxULL; return n;   /* %08x */\n", (unsigned long long)pc, w);

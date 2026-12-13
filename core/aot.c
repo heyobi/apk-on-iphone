@@ -21,7 +21,9 @@ static int rd_at(int fd, uint64_t off, void *b, size_t n) { return pread(fd, b, 
 
 /* The file's NT_GNU_BUILD_ID (from its PT_NOTE segments) and its executable PT_LOAD
  * (offset, vaddr, filesz); 0 if it is not an aarch64 ELF64 with both. */
-static int identify(int fd, uint8_t id[20], int *idlen, uint64_t x[3])
+/* The build-id and the executable PT_LOAD segments (x[i]: offset, vaddr, filesz; a Bun
+ * executable such as Claude Code has several, each translated as a table of its own). */
+static int identify(int fd, uint8_t id[20], int *idlen, uint64_t x[][3], int *nx)
 {
     uint8_t eh[64], ph[56], note[512];
     uint64_t phoff;
@@ -37,7 +39,7 @@ static int identify(int fd, uint8_t id[20], int *idlen, uint64_t x[3])
         if (!rd_at(fd, phoff + (uint64_t)i * phentsize, ph, 56)) return 0;
         memcpy(&type, ph, 4); memcpy(&flags, ph + 4, 4);
         memcpy(&off, ph + 8, 8); memcpy(&vaddr, ph + 16, 8); memcpy(&filesz, ph + 32, 8);
-        if (type == 1 && (flags & 1) && !found) { x[0] = off; x[1] = vaddr; x[2] = filesz; found = 1; }
+        if (type == 1 && (flags & 1) && *nx < 8) { x[*nx][0] = off; x[*nx][1] = vaddr; x[*nx][2] = filesz; (*nx)++; found = 1; }
         if (type == 4 && filesz <= sizeof note && rd_at(fd, off, note, (size_t)filesz)) {
             uint64_t p = 0;
             while (p + 12 <= filesz) {
@@ -62,27 +64,30 @@ struct aoi_aot_image aoi_aot_lookup(uint64_t a, uint64_t len, uint64_t off, int 
     const struct aoi_aot_image none = { NULL, 0 };
     const char *env;
     uint8_t id[20];
-    uint64_t x[3] = {0}, end;
-    int idlen, i;
+    uint64_t xs[8][3], *x, end;
+    int idlen, i, nx = 0, s;
     if (!aoi_aot_libs[0] || !len || a + len < a) return none;
     env = getenv("AOI_AOT");
     if (env && env[0] == '0') return none;
-    if (!identify(fd, id, &idlen, x) || !x[2] || x[0] + x[2] < x[0] || x[1] + x[2] < x[1]) return none;
-    end = x[1] + x[2];
+    if (!identify(fd, id, &idlen, xs, &nx)) return none;
+    for (s = 0; s < nx; s++)
     for (i = 0; aoi_aot_libs[i]; i++) {
         const struct aoi_aot_lib *L = aoi_aot_libs[i];
         uint64_t lo, hi, file_lo, bias;
+        x = xs[s];
+        if (!x[2] || x[0] + x[2] < x[0] || x[1] + x[2] < x[1]) continue;
+        end = x[1] + x[2];
         if (L->build_id_len != idlen || memcmp(L->build_id, id, (size_t)idlen)) continue;
         /* Page tables include padding at the edges. Only the bytes in the executable
          * PT_LOAD can have been translated. The mapping must cover all of them. */
         if (L->text_lo / AOI_VM_PAGE < x[1] / AOI_VM_PAGE ||
-            (L->text_hi - 1) / AOI_VM_PAGE > (end - 1) / AOI_VM_PAGE) return none;
+            (L->text_hi - 1) / AOI_VM_PAGE > (end - 1) / AOI_VM_PAGE) continue;   /* (another segment's) */
         lo = L->text_lo < x[1] ? x[1] : L->text_lo;
         hi = L->text_hi > end ? end : L->text_hi;
         file_lo = x[0] + (lo - x[1]);
-        if (hi <= lo || file_lo < off || file_lo - off >= len || hi - lo > len - (file_lo - off)) return none;
+        if (hi <= lo || file_lo < off || file_lo - off >= len || hi - lo > len - (file_lo - off)) continue;
         bias = a + (file_lo - off) - lo;
-        if (bias % AOI_VM_PAGE) return none;
+        if (bias % AOI_VM_PAGE) continue;
         return (struct aoi_aot_image){ L, bias };
     }
     return none;
@@ -115,8 +120,8 @@ static void attach(struct aoi_proc *p, struct aoi_aot_image image)
 
 void aoi_aot_activate(struct aoi_proc *p)
 {
-    attach(p, p->exec_aot[0]);
-    attach(p, p->exec_aot[1]);
+    int i;
+    for (i = 0; i < (int)(sizeof p->exec_aot / sizeof p->exec_aot[0]); i++) attach(p, p->exec_aot[i]);
     memset(p->exec_aot, 0, sizeof p->exec_aot);
 }
 

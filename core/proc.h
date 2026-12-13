@@ -184,7 +184,7 @@ struct aoi_proc {
      * root, with real fork() and execve(), process ids, groups and signals between processes.
      * Off for Android, whose code paths stay as they were. */
     int linux_mode;
-    struct aoi_aot_image exec_aot[2];  /* pending main program and PT_INTERP, until Linux mode */
+    struct aoi_aot_image exec_aot[8];  /* pending: main program [0..5] (a table per executable segment), PT_INTERP [6..7] */
     int pid, ppid, pgid, sid;       /* 0: GUEST_PID / 1 (Android's single process) */
     volatile uint64_t xsig;         /* signals sent by other processes (bit sig-1), taken between slices */
     int term_sig;                   /* the signal that ended the process (wait status), or 0 */

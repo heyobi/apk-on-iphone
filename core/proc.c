@@ -653,7 +653,7 @@ static uint16_t u16(const uint8_t *b) { return (uint16_t)(b[0] | b[1] << 8); }
 static uint32_t u32(const uint8_t *b) { return (uint32_t)u16(b) | (uint32_t)u16(b + 2) << 16; }
 static uint64_t u64(const uint8_t *b) { return (uint64_t)u32(b) | (uint64_t)u32(b + 4) << 32; }
 
-static const char *load_elf(struct aoi_proc *p, const char *guest, struct loaded *L, struct aoi_aot_image *image)
+static const char *load_elf(struct aoi_proc *p, const char *guest, struct loaded *L, struct aoi_aot_image *image, int nimage)
 {
     /* The segments are mapped from the file (aoi_vm_map_file: the file's own pages where
      * the alignment allows), not read whole into host memory and copied: Claude Code's
@@ -721,8 +721,11 @@ static const char *load_elf(struct aoi_proc *p, const char *guest, struct loaded
             if (fsz) {                                             /* each segment its own record, as */
                 note_map(p, va + L->bias, fsz, off, g);            /* Linux lists them (and MADV_DONTNEED */
                 mark_file(p, va + L->bias, fsz, off, size);        /* reads them again from the file) */
-                if ((fl & 1) && !image->lib)
-                    *image = aoi_aot_lookup(va + L->bias, fsz, off, fd);
+                if (fl & 1) {                                      /* (a table per executable segment) */
+                    int k = 0;
+                    while (k < nimage && image[k].lib) k++;
+                    if (k < nimage) image[k] = aoi_aot_lookup(va + L->bias, fsz, off, fd);
+                }
             }
             pr = (fl & 4 ? AOI_PROT_R : 0) | (fl & 2 ? AOI_PROT_W : 0) | (fl & 1 ? AOI_PROT_X : 0);
             for (a = down(va, PAGE); a < up(va + msz, PAGE); a += PAGE) prot[(a - lo) / PAGE] |= (uint8_t)pr;
@@ -782,9 +785,9 @@ const char *aoi_proc_exec(struct aoi_proc *p, const char *root, const char *path
     while (envp && envp[envc]) envc++;
     if (envc >= AOI_ARGS) return "too many environment variables";
 
-    if ((e = load_elf(p, path, &prog, &p->exec_aot[0]))) return e;
+    if ((e = load_elf(p, path, &prog, &p->exec_aot[0], 6))) return e;
     resolve(p, "/", path, 1, p->exe);
-    if (prog.interp[0]) { if ((e = load_elf(p, prog.interp, &interp, &p->exec_aot[1]))) return e; }
+    if (prog.interp[0]) { if ((e = load_elf(p, prog.interp, &interp, &p->exec_aot[6], 2))) return e; }
     else interp = prog;
 
     if (IS_ERR(aoi_vm_map(&p->vm, STACK_TOP - STACK_SIZE, STACK_SIZE, AOI_PROT_R | AOI_PROT_W, 1)))

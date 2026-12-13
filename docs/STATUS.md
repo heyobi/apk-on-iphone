@@ -1,5 +1,15 @@
 # Status and handoff (2026-10-04; Linux userland mode 2026-11-23)
 
+## AOT for executables with several code segments (2026-12-13)
+
+Bun executables (Claude Code: 327 MB) have several executable PT_LOADs, each with a .text of
+its own. `core/aot.c` now matches a table to the segment a mapping holds (identify lists all
+executable segments; the first table that fits the mapped segment wins), and the loader keeps a
+table per segment for the main program (`exec_aot[8]`: [0..5] the program, [6..7] PT_INTERP).
+`tools/aotgen.c` makes one table per segment with `AOTGEN_SEGMENT=k`. Measured in Pocket
+Distro's CI (`tools/explore-aot-claude.sh`): `claude -p hi` 12.1 s → 5.7 s, `--help` 0.74 →
+0.54 s, same output; the tables (90% of samples) are 23 MB of objects.
+
 ## Official prebuilt programs: SIGILL and /proc/self/auxv (2026-12-13)
 
 Pocket Distro's Programs screen installs projects' own Linux arm64 builds; checking ~40 of them
