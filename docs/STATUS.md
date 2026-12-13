@@ -1,6 +1,19 @@
 # Status and handoff (2026-10-04; Linux userland mode 2026-11-23)
 
-## The CPython test suite as a compatibility test (2026-11-27)
+## Official prebuilt programs: SIGILL and /proc/self/auxv (2026-12-13)
+
+Pocket Distro's Programs screen installs projects' own Linux arm64 builds; checking ~40 of them
+under lxrun (Pocket Distro `tools/catalog.py`) found two engine gaps:
+- **SIGILL to a handler.** An instruction the interpreter lacks stopped the process even when it
+  had a SIGILL handler. OpenSSL built without getauxval (static musl Rust: rustup-init, Codex,
+  Zellij) probes the CPU by running SM3/SHA3/SHA512 instructions under one, so those programs
+  died before main. `sig_undef` (core/proc.c) now delivers SIGILL (ILL_ILLOPC, si_addr = pc) like
+  the kernel; `tests/signals.c` step 32.
+- **/proc/self/auxv.** Go's `golang.org/x/sys/cpu` reads it and, failing that, reads the CPU's
+  ID registers (`mrs ID_AA64ISAR0_EL1`, undefined at EL0 without HWCAP_CPUID): Hugo, Caddy,
+  Terraform, rclone, micro. execve keeps a copy of the aux vector (`p->auxv`) for it.
+
+
 
 `python3 -m test -j4` (Fedora/AlmaLinux `python3-test`) under lxrun (`tools/explore/pytests.sh`)
 ran 484 of 493 files, 38,304 tests, 47 failing files. `tools/explore/pyfail.sh` reruns the

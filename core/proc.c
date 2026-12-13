@@ -830,6 +830,11 @@ const char *aoi_proc_exec(struct aoi_proc *p, const char *root, const char *path
     AUX(AT_HWCAP, GUEST_HWCAP); AUX(AT_CLKTCK, 100); AUX(AT_SECURE, 0); AUX(AT_RANDOM, rnd);
     AUX(AT_HWCAP2, 0); AUX(AT_EXECFN, execfn); AUX(AT_NULL, 0);
 #undef AUX
+    {
+        unsigned a0 = (unsigned)(1 + argc + 1 + envc + 1);        /* (Go's x/sys/cpu reads /proc/self/auxv, */
+        p->auxv_n = n - a0 < 48 ? n - a0 : 48;                     /*  without it the CPU's ID registers) */
+        memcpy(p->auxv, v + a0, p->auxv_n * 8);
+    }
     sp = down(sp - (uint64_t)n * 8, 16);
     put(p, sp, words, (uint64_t)n * 8);
 
@@ -1162,6 +1167,26 @@ static int sig_send(struct aoi_proc *p, int i, int sig)
 /* A CPU fault becomes SIGSEGV (or, on a userfaultfd-watched missing page, SIGBUS)
  * if the guest handles it; an unwatched missing page is zero-filled and the
  * instruction retried. Returns 1 if the guest continues. */
+/* An instruction the interpreter does not implement: SIGILL to a handler the program set,
+ * as the kernel does. OpenSSL built without getauxval (static musl: rustup, codex, zellij)
+ * learns the CPU's features by trying one instruction each under a SIGILL handler. */
+static int sig_undef(struct aoi_proc *p)
+{
+    uint8_t info[128];
+    uint64_t h = p->sigact[4][0];
+    if (h == 0 || h == 1) return 0;                                /* no handler: stop and report */
+    memset(info, 0, sizeof info);
+    put32(info, 0, 4);
+    put32(info, 8, 1);                                             /* ILL_ILLOPC */
+    put64(info, 16, p->cpu.pc);
+    p->th[p->cur].sigmask &= ~SIGBIT(4);                           /* a synchronous fault is never blocked */
+    if (p->trace) fprintf(p->trace, "[proc] SIGILL at %#llx insn %#x
+", (unsigned long long)p->cpu.pc, p->cpu.fault_insn);
+    if (!sig_deliver(p, 4, info, p->cpu.pc)) return 0;
+    p->cpu.stop = AOI_RUN;
+    return 1;
+}
+
 static int sig_fault(struct aoi_proc *p)
 {
     uint8_t info[128];
@@ -1491,6 +1516,7 @@ static enum aoi_stop proc_run(struct aoi_proc *p, uint64_t max_steps)
         if (p->af) aoi_af_tick(p);                                 /* the audio output's clock */
         st = aoi_cpu_run(&p->cpu, end);
         if (st == AOI_STOP_FAULT && sig_fault(p)) continue;
+        if (st == AOI_STOP_UNDEF && sig_undef(p)) continue;
         if (st == AOI_RUN && p->samples && p->nsamples < p->maxsamples)   /* time slices, not waits */
             p->samples[p->nsamples++] = p->cpu.pc;
         if (st == AOI_STOP_EXIT && p->thread_exit) {
@@ -1774,6 +1800,8 @@ static int proc_file(struct aoi_proc *p, const char *g)
     if (!(t = tmpfile())) return -1;
     if (!strcmp(f, "cmdline")) {
         fwrite(p->cmdline, 1, p->cmdline_len, t);
+    } else if (!strcmp(f, "auxv")) {
+        fwrite(p->auxv, 8, p->auxv_n, t);
     } else if (!strcmp(f, "comm")) {
         const char *b = strrchr(p->exe, '/');
         fprintf(t, "%.15s\n", b ? b + 1 : p->exe);
@@ -4745,6 +4773,8 @@ static uint64_t exec_replace(struct aoi_proc *p, struct aoi_cpu *c, struct aoi_p
     memcpy(p->exe, np->exe, sizeof p->exe);
     memcpy(p->cmdline, np->cmdline, sizeof p->cmdline);
     p->cmdline_len = np->cmdline_len;
+    memcpy(p->auxv, np->auxv, sizeof p->auxv);
+    p->auxv_n = np->auxv_n;
     memcpy(p->maps, np->maps, sizeof p->maps);
     p->nmaps = np->nmaps;
     p->nuffd_reg = 0;

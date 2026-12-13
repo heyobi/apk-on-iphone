@@ -106,6 +106,8 @@ struct aoi_proc {
     char exe[AOI_PATH];             /* guest path of the program (/proc/self/exe) */
     char cmdline[AOI_PATH];         /* argv joined by NULs (/proc/self/cmdline) */
     size_t cmdline_len;
+    uint64_t auxv[48];              /* the aux vector execve gave it (/proc/self/auxv) */
+    unsigned auxv_n;                /* words in auxv */
     struct aoi_proc_fd fd[AOI_PROC_FDS];
     uint64_t sigact[65][4];         /* rt_sigaction: handler, flags, restorer, mask */
     uint64_t brk;

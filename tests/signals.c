@@ -7,7 +7,9 @@
  *   8  a blocked SIGUSR1 stays pending until rt_sigprocmask unblocks it
  *  16  a pre/post-indexed load or store that faults leaves its base register alone:
  *      the handler makes the page accessible and the instruction runs again (what
- *      ART's CMC GC does with userfaultfd pages; a moved base corrupted its reads) */
+ *      ART's CMC GC does with userfaultfd pages; a moved base corrupted its reads)
+ *  32  an instruction the interpreter lacks (SM3PARTW1) raises SIGILL with si_addr at it,
+ *      and the handler skips it (OpenSSL's CPU probe in static musl programs) */
 typedef unsigned long u64;
 
 static long sys(long n, long a, long b, long c, long d)
@@ -26,7 +28,7 @@ struct ksigaction { u64 handler, flags, restorer, mask; };
 #define SA_ONSTACK 0x08000000
 #define SA_RESTORER 0x04000000
 
-static volatile u64 segv_addr, segv_on_alt, usr1_count, fix_page;
+static volatile u64 segv_addr, segv_on_alt, usr1_count, fix_page, ill_addr, ill_pc;
 static char altstack[16384] __attribute__((aligned(16)));
 
 static void on_segv(int sig, void *info, void *uc)
@@ -43,6 +45,21 @@ static void on_segv(int sig, void *info, void *uc)
     mc[1] = 42;                                     /* x0 */
     mc[33] += 4;                                    /* pc: skip the faulting load */
 }
+
+static void on_ill(int sig, void *info, void *uc)
+{
+    u64 *mc = (u64 *)((char *)uc + 176);
+    (void)sig;
+    ill_addr = *(u64 *)((char *)info + 16);
+    ill_pc = mc[33];
+    mc[33] += 4;
+}
+
+__asm__(".globl sm3_probe
+ sm3_probe: .inst 0xce63c004
+ ret
+");   /* sm3partw1 v4.4s, v0.4s, v3.4s */
+void sm3_probe(void);
 
 static void on_usr1(int sig, void *info, void *uc) { (void)sig; (void)info; (void)uc; usr1_count++; }
 
@@ -91,6 +108,11 @@ void _start_c(void)
     if (usr1_count != 2) fail |= 8;
 
     if (!retried_writeback()) fail |= 16;
+
+    sa.handler = (u64)on_ill; sa.flags = SA_SIGINFO | SA_RESTORER;
+    sys(134, 4, (long)&sa, 0, 8);                                      /* rt_sigaction(SIGILL) */
+    sm3_probe();
+    if (ill_addr != (u64)sm3_probe || ill_pc != (u64)sm3_probe) fail |= 32;
 
     sys(94, fail, 0, 0, 0);                                            /* exit_group */
 }
